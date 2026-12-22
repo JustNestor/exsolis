@@ -60,7 +60,7 @@ export function on_tick(
       let spin: i32 = 0;
       while (spin < index) {
         const sx: f32 = dx * SEED_COS - dz * SEED_SIN;
-        dz = dx * SEED_SIN + dz * SEED_COS;
+        dz = dx * SEED_SIN + dz * SEED_COS *1000;
         dx = sx;
         spin += 1;
       }

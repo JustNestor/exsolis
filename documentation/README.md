@@ -27,6 +27,7 @@ If you are new to the codebase, read these in order:
 |---|---|
 | **[XML UI — how to use it](ui/xml-ui.md)** | The XML tag/attribute vocabulary, the template mini-language, actions, and worked examples. |
 | **[XML UI — how it works](ui/xml-ui-internals.md)** | The server renderer, the client parser, the entity tree, and the action round trip. |
+| **[SDUI system — how it works now](ui/sdui-system.md)** | Current code-level mechanism: template expansion, wire protocol, validation/dispatch order, client lifecycle, rendering bridge, and verified limitations. |
 
 ## Operations
 
