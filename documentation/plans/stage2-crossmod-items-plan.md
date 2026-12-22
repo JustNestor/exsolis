@@ -1,6 +1,9 @@
 # Stage 2 — Cross-mod types + Item entities + core hygiene
 
-- **Status:** ready for implementation
+- **Status:** Part C done (partial C3), Part A done (with limitation), Part B pending
+- **Progress log (2026-11-17):**
+  - Part C `[x]` C1/C2 done: `HotbarSyncLog`/`send_inventory_sync`/`hotbar_diff`/`sync_new_inventories` moved to `server/src/inventory_sync.rs` (+ `InventorySyncPlugin`); `send_hud` moved to `ui.rs`. **C3 deliberately partial:** `CreativePlugin`, `handle_creative_give`, `give_stack`, `apply_inventory_clicks`, `sorted_block_names` remain in `creative.rs` — removing them now (before Lua removal + first authored bundle) would break inventory/creative flow. Revisit when the game layer exists.
+  - Part A `[x]` done: tesjit parses `import type { T } from "source"` (`@ns/name` → `ns:Name`), binds local name to the host-registered layout; TOML `mods/ts/<id>.toml` with `dependencies` only (`server/src/mod_manifest.rs`), missing deps → hard error; `toml = 0.8` + `serde` added. **Limitation:** mod components must currently be registered on the Rust side (via `TsSchemaRegistry`/Bevy world) to be queryable — pure-TS dynamic component registration (`World::register_component` with a dynamic layout) is future work; `QueryPlan::link` looks up `ComponentId`, which only Bevy-registered components have.
 - **Date:** 2026-11-17
 - **Branch:** `plan/next-stage` (created from `main` after the change-detection merge)
 - **Depends on:** change detection in `main` (`Added`/`Changed`, `world.get<T>`, `QuerySystem::finish_tick`)
@@ -140,15 +143,24 @@ The reason to go first: `creative.rs` currently owns `HotbarSyncLog`, `send_inve
 - [ ] **B2.3** Stackability rule: two stacks merge iff same `ItemId` **and** equal component sets excluding derived/identity components. Add `components_equal` helper with an opt-in equality registration for unknown components; unknown → unstackable (safe default).
 - [ ] **B2.4** TS visibility: register `ItemStack`/`InInventory` as engine components through `TsSchemaRegistry` (`ts_ecs.rs:121`) so mods can query them with `Query<[Entity, ItemStack]>`. This is the first real *game* use of the cross-mod type system.
 
-### B.3 Wire protocol
+### B.3 Wire protocol / presentation
 
-- [ ] **B3.1** Replace tuple payloads with a struct so new fields can be `#[serde(default)]`:
-  ```rust
-  pub struct HotbarSlot { pub item: String, pub amount: u8, pub glint: bool }
-  ```
-  `InventorySync { slots: Vec<Option<HotbarSlot>>, selected: u8 }`, `InventorySyncDiff { changes: Vec<(u8, Option<HotbarSlot>)>, selected: Option<u8> }`. Append-only: add **new message variants** rather than changing existing tuple arities where possible.
-- [ ] **B3.2** `SpawnEntity` gains `item: Option<ItemStackSnapshot>` for `EntityKind::Item` (appended field with `#[serde(default)]`).
-- [ ] **B3.3** Client: update inventory HUD/creative rendering (`client/src/ui/mod.rs`, `client/src/entities.rs`) to consume the new payload. Client never resolves attributes — presentation only.
+**Key realization (2026-11-18): the hotbar is already an XML document.** `ui::send_hud` renders `assets/xml/hud.xml` and mounts it as `ServerMessage::UiShow { id: "hud" }`. There is no reason for the wire to carry a hardcoded slot array — that is a leftover from when the client drew the HUD itself. Do **not** add presentation fields (`glint`, icons, names-for-display) to `InventorySync`: those belong in the XML the server already sends.
+
+**Goal: remove the hotbar from Rust entirely.** Verified client-side state (2026-11-18):
+- `client/src/streaming.rs:145-170` fills `ClientInventory.slots` from `InventorySync`/`InventorySyncDiff` — this is the legacy presentation path.
+- `client/src/interaction.rs:52-73` `ClientInventory { slots, selected }` and `selected_item()` — used for **placement logic** (`:385,461`), not just drawing.
+- The XML path is live: `client/src/ui/mod.rs:366` handles `UiShow { id: "hud" }`.
+
+So the removal needs a split — presentation can go, but placement needs one bit of data:
+
+- [ ] **B3.0a Remove presentation from Rust.** Delete `ClientInventory.slots` and the `InventorySync`/`InventorySyncDiff` handlers in `client/src/streaming.rs`. The HUD is drawn only from `ServerMessage::UiShow { id: "hud" }` (XML). No Rust code renders slot colors/icons/counts anymore.
+- [ ] **B3.0b Keep placement data minimal.** Placement needs to know *which block is selected*. Replace the full slot array with one minimal signal from the server: `SelectedItem { item: String }` (new message variant, `#[serde(default)]`-safe as a fresh variant), or read a `selected-item` attribute from the `hud` XML. Keep `ClientInventory.selected_index()` only if number-key selection still needs it — but note the server is authoritative (`ClientMessage::SelectHotbar` goes server→sync), so the client should not keep its own selection at all: send `SelectHotbar` on input and let the XML reflect it. Remove `ClientInventory` entirely if placement uses the server-sent `SelectedItem`.
+- [ ] **B3.0c** Update `client/src/interaction.rs` placement (`selected_item()` at `:71`, use at `:385,461`) to read the server-sent selected block; delete the "slots empty" debug log that printed the whole slot array.
+- [ ] **B3.0d** Server: stop sending `InventorySync`/`InventorySyncDiff` as presentation; `ui::send_hud` (XML) owns display; send `SelectedItem` from the same path that currently sends inventory sync. Keep `InventorySync*` in the protocol enum only if Lua/mod code still reads them — otherwise remove in a protocol bump.
+- [ ] **B3.1** Do **not** introduce `HotbarSlot`/`glint` or any presentation struct. If the wire payload must change for the entity model, keep it pure data (`item` name + `amount`); add a **new** message variant rather than changing an existing tuple arity (append-only). Presentation lives in `send_hud`'s XML.
+- [ ] **B3.2** `SpawnEntity` gains `item: Option<ItemStackSnapshot>` for `EntityKind::Item` (appended field with `#[serde(default)]`) — data only, no presentation.
+- [ ] **B3.3** Client: `send_hud` reads `inventory.hotbar()`; after the entity refactor that returns handles, so update `send_hud` to resolve names/amounts from `ItemStack` components (server-side — client untouched). Client renders whatever XML it is sent; it never resolves attributes or trusts mod component bytes.
 
 ### B.4 Dropped items (minimum for this stage)
 
