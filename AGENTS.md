@@ -72,6 +72,36 @@ Use graph tools before grep for structural code questions.
 6. Fall back to ripgrep only for string literals, config, non-code files, or reported coverage gaps.
 <!-- codebase-memory-mcp:end -->
 
+## Task tracking (Beads)
+
+Use Beads (`bd`) for executable work tracking; keep design artifacts in `documentation/`.
+
+- **Specs/plans** (`documentation/plans/` or `documentation/specs/`) = intent, scope, acceptance criteria.
+- **ADRs** (`documentation/adr/`) = durable technical decisions.
+- **Beads (`bd`)** = actionable tasks, dependencies, status, and handoff.
+- Before coding a non-trivial feature: write/update a spec or plan, then break it into `bd` issues with dependencies.
+- For quick fixes/small changes, a `bd` issue is enough; no spec required.
+- Use `bd prime` when starting work or when beads context is stale.
+
+## Agent skills
+
+### Issue tracker
+Beads (`bd`). See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+Single-context (`documentation/`, ADRs in `documentation/adr/`, specs in `documentation/specs/`). See `docs/agents/domain.md`.
+
+## Knowledge capture
+
+Accumulate durable knowledge in-repo; don't leave decisions only in chat.
+
+- **Research/investigation** (crate comparisons, spikes, benchmarks, external API facts) -> `documentation/research/YYYY-MM-DD-<slug>.md` (see `documentation/research/README.md`).
+- **Durable technical decision** -> `documentation/adr/NNNN-short-title.md` (see `documentation/adr/README.md`); link the research note.
+- **Non-trivial feature intent/scope** -> `documentation/specs/<slug>/spec.md` (see `documentation/specs/README.md`).
+- **Executable follow-up work** -> Beads (`bd create ...`, deps via `bd dep add`), not markdown TODO lists.
+- **Small durable fact** -> `bd remember "..."` or the relevant `documentation/` doc.
+- **Codebase structure/how code works** -> Graft/codebase-memory evidence; keep narrative docs in `documentation/`.
+
 <!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:cdcea925 -->
 ## Beads Issue Tracker
 

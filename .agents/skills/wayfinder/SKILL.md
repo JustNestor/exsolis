@@ -22,7 +22,9 @@ The map is a single issue on this repo's issue tracker, labelled `wayfinder:map`
 
 The map is an **index**, not a store. It lists the decisions made and points at the tickets that hold their detail; a decision lives in exactly one place, its ticket, so the map never restates it, only gists it and links.
 
-**Where the map, its child tickets, blocking, and frontier queries physically live is tracker-specific.** The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`. Consult the tracker doc's "Wayfinding operations" section for how _this_ repo expresses them. If no tracker has been provided, default to the local-markdown tracker.
+**Where the map, its child tickets, blocking, and frontier queries physically live is tracker-specific.** The issue tracker should have been provided to you. If not, read `docs/agents/issue-tracker.md`. If that is also missing, tell the user to run `/setup-matt-pocock-skills`. Consult the tracker doc's "Wayfinding operations" section for how _this_ repo expresses them. If no tracker has been provided, default to the local-markdown tracker.
+
+**Beads (`bd`) mapping (this project default):** create the map/tickets as Beads issues (`bd create ...`), use `bd dep add <blocked> <blocker>` for blocking edges, claim with `bd update <id> --claim`, close with `bd close <id> --reason="..."`, and find frontier with `bd ready`. Put the ticket body (Question/answer context) in the Beads description; keep specs/docs in `documentation/` and link them. If Beads lacks a feature (labels/child-issue UI), encode it in the title/description consistently.
 
 ### The map body
 
