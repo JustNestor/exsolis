@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "exsolis",
+  "project_id": "9e7b185b-b7f8-46ab-a418-59fa2cbc7f30"
+}

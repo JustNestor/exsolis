@@ -1,0 +1,24 @@
+/target
+log*
+temp
+tools
+assets/ui/fastfetch.png
+
+crates/fastpak/goldclient_test.pak
+.exsolis/
+/downloaded/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# Exported type database from DWARF — regenerable via
+# `just export-types` / cargo run -p tesjit-dwarf.
+/types.tdb
+.aider*
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
