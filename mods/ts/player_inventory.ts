@@ -64,7 +64,9 @@ export function on_keybind_action(player_id: string, id: string, pressed: boolea
   if (id != "inv:toggle") {
     return;
   }
-  if (!pressed) {
+  // Toggle on release. The client sends both transitions reliably, but release
+  // is the transition consistently observed by the server on this route.
+  if (pressed) {
     return;
   }
   if (ui_is_open(player_id, "inv")) {
