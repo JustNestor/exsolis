@@ -50,7 +50,7 @@ function refresh_inv(player_id: string): void {
 }
 
 export function on_player_join(player_id: string): void {
-  // Server dedupes keybind registrations; safe to call on join.
+  // Register on each join so newly connected clients receive the binding.
   register_keybind("inv:toggle", "KeyE", "Toggle Inventory");
   mount_hud(player_id);
 }

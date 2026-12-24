@@ -1587,20 +1587,16 @@ pub(crate) fn apply_script_requests(
                 description,
                 category,
             } => {
-                static REGISTERED_KEYBINDS: std::sync::OnceLock<
-                    std::sync::Mutex<std::collections::HashSet<String>>,
-                > = std::sync::OnceLock::new();
-                let set = REGISTERED_KEYBINDS
-                    .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-                let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
-                if set.insert(id.clone()) {
-                    outgoing.write(OutgoingPacket::broadcast(ServerMessage::RegisterKeybind {
-                        id,
-                        default_key,
-                        description,
-                        category,
-                    }));
-                }
+                // Mods register keybinds from on_player_join. Broadcast for
+                // every join so clients that connect after the first
+                // registration receive the binding too. Client registration
+                // replaces the existing entry by id, so repeats are safe.
+                outgoing.write(OutgoingPacket::broadcast(ServerMessage::RegisterKeybind {
+                    id,
+                    default_key,
+                    description,
+                    category,
+                }));
             }
             ScriptRequest::SetBlock { pos, block } => {
                 if blocks.0.def(block).is_none() {
