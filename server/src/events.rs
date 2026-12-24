@@ -235,6 +235,7 @@ pub(crate) fn attach_player_components(
 pub fn dispatch_incoming(
     mut incoming: MessageReader<IncomingPacket>,
     mut commands: Commands,
+    mut keybind_actions: MessageWriter<KeybindActionRequested>,
     player_map: Res<PlayerMap>,
     mut players: Query<(&mut PlayerInput, &mut PlayerLook)>,
 ) {
@@ -311,7 +312,7 @@ pub fn dispatch_incoming(
                 });
             }
             ClientMessage::KeybindAction { id, state } => {
-                commands.write_message(KeybindActionRequested {
+                keybind_actions.write(KeybindActionRequested {
                     id: id.clone(),
                     state: *state,
                     player_id: client_id,
