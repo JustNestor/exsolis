@@ -27,7 +27,9 @@ impl Plugin for KeybindPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<KeybindRegistry>().add_systems(
             Update,
-            (handle_incoming_keybind_registration, process_keybind_input),
+            (handle_incoming_keybind_registration, process_keybind_input)
+                .chain()
+                .in_set(crate::net::GameplaySet),
         );
     }
 }
