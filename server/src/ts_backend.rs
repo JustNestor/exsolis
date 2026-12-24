@@ -233,12 +233,15 @@ thread_local! {
     /// the duration of `ts_tick_system`.
     static TS_RESOURCES: std::cell::RefCell<HashMap<String, ResourceSlot>> =
         std::cell::RefCell::new(HashMap::new());
-    /// JSON block names list (creative catalog source), installed per tick.
+    /// JSON block names list (creative catalog source), initialized once.
     static TS_BLOCK_NAMES_JSON: std::cell::RefCell<String> =
         std::cell::RefCell::new("[]".to_owned());
-    /// Generic block catalog metadata (name, img), installed per tick.
+    /// Generic block catalog metadata (name, img), initialized once.
     static TS_BLOCK_CATALOG: std::cell::RefCell<Vec<(String, String)>> =
         std::cell::RefCell::new(Vec::new());
+    /// ServerBlocks is immutable after startup, so the creative lookup data
+    /// only needs to be materialized once rather than once per simulation tick.
+    static TS_BLOCK_CATALOG_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Per-player inventory snapshots as JSON, installed per tick.
     static TS_INV_SNAPSHOTS: std::cell::RefCell<HashMap<String, String>> =
         std::cell::RefCell::new(HashMap::new());
@@ -1516,9 +1519,11 @@ fn inv_data_from_inventory(
     }
 }
 
-fn block_catalog_from_registry(blocks: &exsolis_common::BlockRegistry) -> Vec<(String, String)> {
-    blocks
-        .creative_names()
+fn block_catalog_from_registry(
+    blocks: &exsolis_common::BlockRegistry,
+    names: Vec<String>,
+) -> Vec<(String, String)> {
+    names
         .into_iter()
         .map(|name| {
             let prefix = if blocks
@@ -3104,16 +3109,18 @@ pub fn ts_tick_system(world: &mut World) {
     if let Some(blocks) = world.get_resource::<crate::blocks::ServerBlocks>() {
         REGISTRY_LEN.with(|l| l.set(blocks.0.len()));
     }
-    let block_names_json = world
-        .get_resource::<crate::blocks::ServerBlocks>()
-        .map(|b| serde_json::to_string(&b.0.creative_names()).unwrap_or_else(|_| "[]".to_owned()))
-        .unwrap_or_else(|| "[]".to_owned());
-    TS_BLOCK_NAMES_JSON.with(|v| *v.borrow_mut() = block_names_json);
-    let block_catalog = world
-        .get_resource::<crate::blocks::ServerBlocks>()
-        .map(|b| block_catalog_from_registry(&b.0))
-        .unwrap_or_default();
-    TS_BLOCK_CATALOG.with(|v| *v.borrow_mut() = block_catalog);
+    let catalog_ready = TS_BLOCK_CATALOG_READY.with(|ready| ready.get());
+    if !catalog_ready
+        && let Some(blocks) = world.get_resource::<crate::blocks::ServerBlocks>()
+    {
+        let names = blocks.0.creative_names();
+        let block_names_json =
+            serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
+        let block_catalog = block_catalog_from_registry(&blocks.0, names);
+        TS_BLOCK_NAMES_JSON.with(|v| *v.borrow_mut() = block_names_json);
+        TS_BLOCK_CATALOG.with(|v| *v.borrow_mut() = block_catalog);
+        TS_BLOCK_CATALOG_READY.with(|ready| ready.set(true));
+    }
     let mut inv_snapshots: HashMap<String, String> = HashMap::new();
     let mut inv_data: HashMap<String, TsInvData> = HashMap::new();
     let mut container_snapshots: HashMap<String, String> = HashMap::new();

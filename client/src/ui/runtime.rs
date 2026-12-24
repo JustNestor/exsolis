@@ -136,6 +136,26 @@ struct EvalCtx<'a> {
 }
 
 impl EvalCtx<'_> {
+    fn resolve_ref(&self, path: &str) -> Option<&UiValue> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Some(self.root);
+        }
+        let mut parts = path.split('.');
+        let first = parts.next()?;
+        let mut cur = self
+            .locals
+            .iter()
+            .rev()
+            .find(|(name, _)| name == first)
+            .map(|(_, value)| value)
+            .or_else(|| get_path(self.root, first))?;
+        for part in parts {
+            cur = get_path(cur, part)?;
+        }
+        Some(cur)
+    }
+
     fn resolve(&self, path: &str) -> UiValue {
         let path = path.trim();
         if path.is_empty() {
@@ -353,9 +373,11 @@ fn eval_windowed_vfor(
         .key_expr
         .clone()
         .ok_or_else(|| format!("v-for at {path} requires key attribute"))?;
-    let list = ctx.resolve(list_path);
-    let items = list
-        .as_array()
+    // Borrow the backing list so a virtual window does not clone all items
+    // before selecting its small visible slice.
+    let items = ctx
+        .resolve_ref(list_path)
+        .and_then(UiValue::as_array)
         .ok_or_else(|| format!("v-for `{list_path}` is not an array at {path}"))?;
     let total = items.len();
 
@@ -371,15 +393,19 @@ fn eval_windowed_vfor(
     let end = end.min(total).max(start);
 
     let mut out = Vec::new();
+    let base_locals = ctx.locals.clone();
     for (i, item) in items.iter().enumerate().take(end).skip(start) {
-        ctx.locals.push((var.to_owned(), item.clone()));
+        let mut item_ctx = EvalCtx {
+            root: ctx.root,
+            locals: base_locals.clone(),
+        };
+        item_ctx.locals.push((var.to_owned(), item.clone()));
         if let Some(cond) = &node.v_if {
-            if !is_truthy(&ctx.resolve(cond)) {
-                ctx.locals.pop();
+            if !is_truthy(&item_ctx.resolve(cond)) {
                 continue;
             }
         }
-        let key_val = display(&ctx.resolve(&key_expr));
+        let key_val = display(&item_ctx.resolve(&key_expr));
         let key = if key_val.is_empty() {
             format!("{i}")
         } else {
@@ -388,7 +414,7 @@ fn eval_windowed_vfor(
         let child_path = format!("{path}[{key}]");
         let mut concrete = eval_one(
             node,
-            ctx,
+            &mut item_ctx,
             &child_path,
             true,
             vfor_cache_unused(),
@@ -397,7 +423,6 @@ fn eval_windowed_vfor(
             stats,
         )?;
         concrete.key_expr = Some(key);
-        ctx.locals.pop();
         out.push(concrete);
     }
 

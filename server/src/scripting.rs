@@ -2088,22 +2088,10 @@ pub(crate) fn apply_script_requests(
                 id,
                 patches,
             } => {
-                // Apply patches to server state store; emit only when changed.
-                // We apply each patch; if screen missing, ignore.
-                for patch in patches {
-                    match patch {
-                        exsolis_common::UiPatchOp::Set { path, value } => {
-                            ui_state.set_path(&mut outgoing, player_id, &id, &path, value);
-                        }
-                        exsolis_common::UiPatchOp::Remove { path } => {
-                            ui_state.remove_path(&mut outgoing, player_id, &id, &path);
-                        }
-                        exsolis_common::UiPatchOp::Replace { state } => {
-                            ui_state.replace(&mut outgoing, player_id, &id, state);
-                        }
-                        _ => {}
-                    }
-                }
+                // Preserve the logical batch as one packet. Emitting one
+                // packet per operation made the client re-evaluate and
+                // reconcile the screen repeatedly for a single UI refresh.
+                ui_state.apply_patches(&mut outgoing, player_id, &id, patches);
             }
             ScriptRequest::UiHide { player_id, id } => {
                 ui_state.hide(&mut outgoing, player_id, &id);

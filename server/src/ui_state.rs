@@ -57,6 +57,58 @@ pub struct UiStateStore {
 }
 
 impl UiStateStore {
+    /// Apply one logical patch batch and emit one packet containing only
+    /// operations that changed the authoritative state.
+    pub fn apply_patches(
+        &mut self,
+        outgoing: &mut MessageWriter<OutgoingPacket>,
+        player_id: PlayerId,
+        id: &str,
+        patches: Vec<UiPatchOp>,
+    ) -> bool {
+        let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(id)) else {
+            return false;
+        };
+        let mut changed = Vec::with_capacity(patches.len());
+        for patch in patches {
+            match &patch {
+                UiPatchOp::Set { path, value } => {
+                    if get_path(&screen.state, path) == Some(value) {
+                        continue;
+                    }
+                    set_path_value(&mut screen.state, path, value.clone());
+                    changed.push(patch);
+                }
+                UiPatchOp::Remove { path } => {
+                    if get_path(&screen.state, path).is_none() {
+                        continue;
+                    }
+                    remove_path_value(&mut screen.state, path);
+                    changed.push(patch);
+                }
+                UiPatchOp::Replace { state } => {
+                    if screen.state == *state {
+                        continue;
+                    }
+                    screen.state = state.clone();
+                    changed.push(patch);
+                }
+                _ => {}
+            }
+        }
+        if changed.is_empty() {
+            return false;
+        }
+        outgoing.write(OutgoingPacket::to(
+            player_id,
+            ServerMessage::UiPatch {
+                id: id.to_owned(),
+                patches: changed,
+            },
+        ));
+        true
+    }
+
     pub fn mount(
         &mut self,
         outgoing: &mut MessageWriter<OutgoingPacket>,
