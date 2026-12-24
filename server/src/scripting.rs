@@ -2077,6 +2077,12 @@ pub(crate) fn apply_script_requests(
                     warn!("scripting: ui_mount: xml too large for {id}");
                     continue;
                 }
+                debug!(
+                    player = ?player_id,
+                    screen = %id,
+                    xml_bytes = xml.len(),
+                    "scripting: emitting UiMount"
+                );
                 ui_state.mount(&mut outgoing, player_id, id, xml, state);
             }
             ScriptRequest::UiPatch {

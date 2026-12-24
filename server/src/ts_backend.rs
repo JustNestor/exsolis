@@ -1619,6 +1619,13 @@ extern "C" fn host_ui_mount(player_id: i64, id: i64, xml: i64, state_json: i64) 
         warn!("ts mod: ui_mount bad player id");
         return;
     };
+    debug!(
+        player = ?player_id,
+        screen = %id,
+        xml_bytes = xml.len(),
+        state_bytes = state_json.len(),
+        "ts mod queued ui_mount"
+    );
     queue(ScriptRequest::UiMount {
         player_id,
         id,
@@ -2660,11 +2667,13 @@ impl TsRuntime {
             return;
         }
         let handler = handler_for(event);
+        debug!(event, handler, mod_count = self.mods.len(), "ts mod dispatch");
         self.with_outbox(|| {
             for m in &self.mods {
                 let Some(entry) = m.compiled.entry(&handler) else {
                     continue;
                 };
+                debug!(mod_name = %m.name, handler, "ts mod handler found");
                 let matches_shape = entry.params.len() == shape.len()
                     && entry
                         .params
