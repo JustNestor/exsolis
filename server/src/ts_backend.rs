@@ -234,26 +234,26 @@ thread_local! {
     static TS_RESOURCES: std::cell::RefCell<HashMap<String, ResourceSlot>> =
         std::cell::RefCell::new(HashMap::new());
     /// JSON block names list (creative catalog source), initialized once.
-    static TS_BLOCK_NAMES_JSON: std::cell::RefCell<String> =
-        std::cell::RefCell::new("[]".to_owned());
+    static TS_BLOCK_NAMES_JSON: std::cell::RefCell<Arc<String>> =
+        std::cell::RefCell::new(Arc::new("[]".to_owned()));
     /// Generic block catalog metadata (name, img), initialized once.
-    static TS_BLOCK_CATALOG: std::cell::RefCell<Vec<(String, String)>> =
-        std::cell::RefCell::new(Vec::new());
+    static TS_BLOCK_CATALOG: std::cell::RefCell<Arc<Vec<(String, String)>>> =
+        std::cell::RefCell::new(Arc::new(Vec::new()));
     /// ServerBlocks is immutable after startup, so the creative lookup data
     /// only needs to be materialized once rather than once per simulation tick.
     static TS_BLOCK_CATALOG_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Per-player inventory snapshots as JSON, installed per tick.
-    static TS_INV_SNAPSHOTS: std::cell::RefCell<HashMap<String, String>> =
-        std::cell::RefCell::new(HashMap::new());
+    static TS_INV_SNAPSHOTS: std::cell::RefCell<Arc<HashMap<String, String>>> =
+        std::cell::RefCell::new(Arc::new(HashMap::new()));
     /// Per-player generic inventory data for mod composition, installed per tick.
-    static TS_INV_DATA: std::cell::RefCell<HashMap<String, TsInvData>> =
-        std::cell::RefCell::new(HashMap::new());
+    static TS_INV_DATA: std::cell::RefCell<Arc<HashMap<String, TsInvData>>> =
+        std::cell::RefCell::new(Arc::new(HashMap::new()));
     /// Per-player generic container snapshots as JSON, keyed by "player\0container_id".
-    static TS_CONTAINER_SNAPSHOTS: std::cell::RefCell<HashMap<String, String>> =
-        std::cell::RefCell::new(HashMap::new());
+    static TS_CONTAINER_SNAPSHOTS: std::cell::RefCell<Arc<HashMap<String, String>>> =
+        std::cell::RefCell::new(Arc::new(HashMap::new()));
     /// Per-player open UI screen ids, installed per tick.
-    static TS_UI_OPEN: std::cell::RefCell<HashMap<String, Vec<String>>> =
-        std::cell::RefCell::new(HashMap::new());
+    static TS_UI_OPEN: std::cell::RefCell<Arc<HashMap<String, Vec<String>>>> =
+        std::cell::RefCell::new(Arc::new(HashMap::new()));
 }
 
 #[derive(Clone, Default)]
@@ -270,6 +270,30 @@ struct TsInvData {
     selected: i32,
     slots: Vec<Option<TsInvSlot>>,
     held: Option<TsInvSlot>,
+}
+
+/// Read-only host data shared with event dispatchers. TS callbacks can run on
+/// Bevy worker threads, so a snapshot captured in `ts_tick_system` must be
+/// installed into that callback thread's host-function TLS before dispatch.
+#[derive(Clone, Default)]
+struct TsHostSnapshot {
+    block_names_json: Arc<String>,
+    block_catalog: Arc<Vec<(String, String)>>,
+    inv_snapshots: Arc<HashMap<String, String>>,
+    inv_data: Arc<HashMap<String, TsInvData>>,
+    container_snapshots: Arc<HashMap<String, String>>,
+    ui_open: Arc<HashMap<String, Vec<String>>>,
+}
+
+impl TsHostSnapshot {
+    fn install(&self) {
+        TS_BLOCK_NAMES_JSON.with(|v| *v.borrow_mut() = Arc::clone(&self.block_names_json));
+        TS_BLOCK_CATALOG.with(|v| *v.borrow_mut() = Arc::clone(&self.block_catalog));
+        TS_INV_SNAPSHOTS.with(|v| *v.borrow_mut() = Arc::clone(&self.inv_snapshots));
+        TS_INV_DATA.with(|v| *v.borrow_mut() = Arc::clone(&self.inv_data));
+        TS_CONTAINER_SNAPSHOTS.with(|v| *v.borrow_mut() = Arc::clone(&self.container_snapshots));
+        TS_UI_OPEN.with(|v| *v.borrow_mut() = Arc::clone(&self.ui_open));
+    }
 }
 
 /// One resource exposed to JIT systems this tick.
@@ -1702,7 +1726,7 @@ extern "C" fn host_register_keybind(id: i64, key: i64, description: i64) {
 }
 
 extern "C" fn host_block_names_json() -> i64 {
-    let s = TS_BLOCK_NAMES_JSON.with(|v| v.borrow().clone());
+    let s = TS_BLOCK_NAMES_JSON.with(|v| v.borrow().as_ref().clone());
     tesjit::runtime::host_string(&s)
 }
 
@@ -2321,6 +2345,7 @@ struct TsMod {
 pub struct TsRuntime {
     /// Shared shape with the Lua outbox; drained by the same translator.
     outbox: Arc<Mutex<Vec<ScriptRequest>>>,
+    host_snapshot: TsHostSnapshot,
     mods: Vec<TsMod>,
     /// Source mtime per mod, for hot reload.
     stamps: HashMap<PathBuf, SystemTime>,
@@ -2349,6 +2374,7 @@ impl TsRuntime {
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
         Self {
             outbox: Arc::new(Mutex::new(Vec::new())),
+            host_snapshot: TsHostSnapshot::default(),
             mods: Vec::new(),
             stamps: HashMap::new(),
             failures: HashMap::new(),
@@ -2620,6 +2646,7 @@ impl TsRuntime {
 
     /// Forward one event to the mods that export the matching handler.
     pub fn dispatch(&self, event: &str, args: &[HostArg]) {
+        self.host_snapshot.install();
         let Some((_, shape)) = EVENTS.iter().find(|(name, _)| *name == event) else {
             warn!("ts mod: unknown event {event}");
             return;
@@ -3024,7 +3051,8 @@ impl Plugin for TsScriptingPlugin {
                     ts_forward_inventory_changed,
                 )
                     .after(crate::events::dispatch_incoming)
-                    .after(crate::ui::dispatch_ui_packets),
+                    .after(crate::ui::dispatch_ui_packets)
+                    .after(ts_tick_system),
             )
             .add_systems(
                 Update,
@@ -3118,8 +3146,8 @@ pub fn ts_tick_system(world: &mut World) {
         let block_names_json =
             serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
         let block_catalog = block_catalog_from_registry(&blocks.0, names);
-        TS_BLOCK_NAMES_JSON.with(|v| *v.borrow_mut() = block_names_json);
-        TS_BLOCK_CATALOG.with(|v| *v.borrow_mut() = block_catalog);
+        TS_BLOCK_NAMES_JSON.with(|v| *v.borrow_mut() = Arc::new(block_names_json));
+        TS_BLOCK_CATALOG.with(|v| *v.borrow_mut() = Arc::new(block_catalog));
         TS_BLOCK_CATALOG_READY.with(|ready| ready.set(true));
     }
     let mut inv_snapshots: HashMap<String, String> = HashMap::new();
@@ -3141,9 +3169,12 @@ pub fn ts_tick_system(world: &mut World) {
             container_snapshots.insert(format!("{pid}\0player_inventory"), main);
         }
     }
-    TS_INV_SNAPSHOTS.with(|v| *v.borrow_mut() = inv_snapshots);
-    TS_INV_DATA.with(|v| *v.borrow_mut() = inv_data);
-    TS_CONTAINER_SNAPSHOTS.with(|v| *v.borrow_mut() = container_snapshots);
+    let inv_snapshots = Arc::new(inv_snapshots);
+    let inv_data = Arc::new(inv_data);
+    let container_snapshots = Arc::new(container_snapshots);
+    TS_INV_SNAPSHOTS.with(|v| *v.borrow_mut() = Arc::clone(&inv_snapshots));
+    TS_INV_DATA.with(|v| *v.borrow_mut() = Arc::clone(&inv_data));
+    TS_CONTAINER_SNAPSHOTS.with(|v| *v.borrow_mut() = Arc::clone(&container_snapshots));
     let mut ui_open: HashMap<String, Vec<String>> = HashMap::new();
     if let (Some(ui), Some(player_map)) = (
         world.get_resource::<crate::ui_state::UiStateStore>(),
@@ -3153,7 +3184,16 @@ pub fn ts_tick_system(world: &mut World) {
             ui_open.insert(pid.to_string(), ui.open_screen_ids(*pid));
         }
     }
-    TS_UI_OPEN.with(|v| *v.borrow_mut() = ui_open);
+    let ui_open = Arc::new(ui_open);
+    TS_UI_OPEN.with(|v| *v.borrow_mut() = Arc::clone(&ui_open));
+    runtime.host_snapshot = TsHostSnapshot {
+        block_names_json: TS_BLOCK_NAMES_JSON.with(|v| Arc::clone(&v.borrow())),
+        block_catalog: TS_BLOCK_CATALOG.with(|v| Arc::clone(&v.borrow())),
+        inv_snapshots,
+        inv_data,
+        container_snapshots,
+        ui_open,
+    };
 
     // Packed rows for `query_players`. The `Vec` lives in this system and is
     // never mutated during the tick, so the pointers registered against it stay
