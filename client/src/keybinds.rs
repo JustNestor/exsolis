@@ -86,6 +86,12 @@ fn process_keybind_input(
 ) {
     for entry in registry.binds.values() {
         if keys.just_pressed(entry.bound_key) {
+            bevy_log::debug!(
+                target: "inventory.trace",
+                bind = %entry.id,
+                state = "pressed",
+                "keybind input detected"
+            );
             outgoing.write(crate::net::OutgoingPacket::reliable(
                 ClientMessage::KeybindAction {
                     id: entry.id.clone(),
@@ -93,6 +99,12 @@ fn process_keybind_input(
                 },
             ));
         } else if keys.just_released(entry.bound_key) {
+            bevy_log::debug!(
+                target: "inventory.trace",
+                bind = %entry.id,
+                state = "released",
+                "keybind input detected"
+            );
             outgoing.write(crate::net::OutgoingPacket::reliable(
                 ClientMessage::KeybindAction {
                     id: entry.id.clone(),

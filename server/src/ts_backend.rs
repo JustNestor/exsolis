@@ -2328,11 +2328,19 @@ extern "C" fn host_block_catalog_img(index: i32) -> i64 {
 
 extern "C" fn host_ui_is_open(player: i64, id: i64) -> bool {
     let (player, id) = unsafe { (ts_str(player), ts_str(id)) };
-    TS_UI_OPEN.with(|m| {
+    let open = TS_UI_OPEN.with(|m| {
         m.borrow()
             .get(&player)
             .is_some_and(|v| v.iter().any(|s| s == &id))
-    })
+    });
+    debug!(
+        target: "inventory.trace",
+        player,
+        screen = %id,
+        open,
+        "TS checked UI open state"
+    );
+    open
 }
 
 // ───────────────────────────── the runtime ─────────────────────────────
@@ -3468,6 +3476,13 @@ pub fn ts_forward_keybind_action(
 ) {
     for ev in events.read() {
         let pressed = matches!(ev.state, exsolis_common::KeybindState::Pressed);
+        debug!(
+            target: "inventory.trace",
+            player = ?ev.player_id,
+            bind = %ev.id,
+            pressed,
+            "server forwarded keybind action to TS"
+        );
         runtime.dispatch(
             "keybind_action",
             &[

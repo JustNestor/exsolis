@@ -104,6 +104,15 @@ fn drain_incoming(mut client: ResMut<RenetClient>, mut incoming: MessageWriter<I
         while let Some(bytes) = client.receive_message(channel) {
             match bincode::deserialize::<ServerMessage>(&bytes) {
                 Ok(msg) => {
+                    if let ServerMessage::UiMount { id, xml, state } = &msg {
+                        bevy_log::debug!(
+                            target: "inventory.trace",
+                            screen = %id,
+                            xml_bytes = xml.len(),
+                            state_bytes = bincode::serialized_size(state).unwrap_or_default(),
+                            "client received UiMount packet"
+                        );
+                    }
                     if let ServerMessage::ChunkData { .. } = msg {
                     } else {
                         debug!("incoming packet {:?}", msg);

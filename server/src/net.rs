@@ -13,7 +13,7 @@
 
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
-use bevy_log::warn;
+use bevy_log::{debug, warn};
 use bevy_renet::RenetServer;
 use bevy_renet::renet::DefaultChannel;
 use exsolis_common::{ClientMessage, PlayerId, ServerMessage};
@@ -181,6 +181,16 @@ pub(crate) fn flush_outgoing(
     mut outgoing: MessageReader<OutgoingPacket>,
 ) {
     for packet in outgoing.read() {
+        if let Payload::Msg(ServerMessage::UiMount { id, xml, state }) = &packet.payload {
+            debug!(
+                target: "inventory.trace",
+                target_player = ?packet.target,
+                screen = %id,
+                xml_bytes = xml.len(),
+                state_bytes = bincode::serialized_size(state).unwrap_or_default(),
+                "server flushing UiMount packet"
+            );
+        }
         let bytes = match &packet.payload {
             Payload::Bytes(bytes) => bytes.clone(),
             Payload::Msg(msg) => match bincode::serialize(msg) {
