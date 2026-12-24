@@ -3038,6 +3038,7 @@ impl Plugin for TsScriptingPlugin {
                 Update,
                 ts_drain_system
                     .after(ts_tick_system)
+                    .after(ts_forward_keybind_action)
                     .before(crate::net::flush_outgoing),
             );
     }
