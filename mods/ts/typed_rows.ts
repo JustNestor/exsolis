@@ -23,5 +23,5 @@ export function on_tick(): void {
     total += px;
     i += 1;
   }
-  log(total);
+  // log(total);
 }

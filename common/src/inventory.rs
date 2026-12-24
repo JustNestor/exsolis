@@ -45,6 +45,21 @@ impl Inventory {
         &self.slots
     }
 
+    /// Replaces slot contents while preserving selected index and held stack.
+    /// Generic container primitives use this to apply authoritative mutations.
+    pub fn replace_slots(&mut self, slots: [Option<Slot>; INVENTORY_SIZE]) {
+        self.slots = slots;
+    }
+
+    /// Direct slot access for generic container primitives.
+    pub fn set_slot(&mut self, index: usize, slot: Option<Slot>) -> bool {
+        let Some(s) = self.slots.get_mut(index) else {
+            return false;
+        };
+        *s = slot;
+        true
+    }
+
     /// Hotbar slice (slots 0..9): what the wire sync and HUD mirror.
     pub fn hotbar(&self) -> &[Option<Slot>] {
         &self.slots[..HOTBAR_SIZE]

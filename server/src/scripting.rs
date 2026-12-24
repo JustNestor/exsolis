@@ -192,10 +192,70 @@ pub(crate) enum ScriptRequest {
         block: BlockId,
         amount: u16,
     },
+    /// Give by block name (resolved at drain time against live registry).
+    GiveBlockName {
+        player_id: PlayerId,
+        name: String,
+        amount: u16,
+    },
     /// Stash the cursor-held stack back into the inventory (inventory
     /// close). Dropped overflow is warned, never duplicated.
     StashHeld {
         player_id: PlayerId,
+    },
+    /// Select a hotbar slot (0-based). Generic inventory primitive.
+    SelectHotbar {
+        player_id: PlayerId,
+        index: u8,
+    },
+    /// Apply slot click semantics (left/right) on a generic inventory slot.
+    InventoryClick {
+        player_id: PlayerId,
+        index: u8,
+        right: bool,
+    },
+    /// Generic container primitives (authoritative). `container_id` is an
+    /// opaque mod-defined id; currently the player's main inventory is
+    /// addressed as "main" / "inventory".
+    ContainerSet {
+        player_id: PlayerId,
+        container_id: String,
+        index: u16,
+        item: u16,
+        count: u8,
+    },
+    ContainerSwap {
+        player_id: PlayerId,
+        container_id: String,
+        a: u16,
+        b: u16,
+    },
+    ContainerMove {
+        player_id: PlayerId,
+        container_id: String,
+        from: u16,
+        to: u16,
+    },
+    ContainerSplit {
+        player_id: PlayerId,
+        container_id: String,
+        from: u16,
+        to: u16,
+        amount: u8,
+    },
+    ContainerMerge {
+        player_id: PlayerId,
+        container_id: String,
+        from: u16,
+        to: u16,
+    },
+    ContainerTransfer {
+        player_id: PlayerId,
+        from_container: String,
+        from: u16,
+        to_container: String,
+        to: u16,
+        amount: u8,
     },
     RegisterKeybind {
         id: String,
@@ -1400,6 +1460,7 @@ pub(crate) fn drain_script_requests(
     mut inventories: Query<&mut crate::Inventory>,
     mut hotbar_log: ResMut<crate::inventory_sync::HotbarSyncLog>,
     mut ui_state: ResMut<crate::ui_state::UiStateStore>,
+    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
     apply_script_requests(
         runtime.take_requests(),
@@ -1415,6 +1476,7 @@ pub(crate) fn drain_script_requests(
         &mut inventories,
         &mut hotbar_log,
         &mut ui_state,
+        &mut inv_changed,
     );
 }
 
@@ -1424,6 +1486,50 @@ pub(crate) fn drain_script_requests(
 /// world" has exactly one implementation: both push the same
 /// [`ScriptRequest`] shape into their outbox and this function does the work.
 #[allow(clippy::too_many_arguments)]
+fn main_container_id_ok(id: &str) -> bool {
+    matches!(
+        id,
+        "main" | "inventory" | "player_inventory" | "player.inventory"
+    )
+}
+
+fn inventory_to_container(
+    inv: &exsolis_common::inventory::Inventory,
+    id: &str,
+) -> exsolis_common::container::Container {
+    let mut c = exsolis_common::container::Container::new(
+        id.to_owned(),
+        exsolis_common::inventory::INVENTORY_SIZE,
+        exsolis_common::inventory::MAX_STACK,
+    );
+    for (i, slot) in inv.slots().iter().enumerate() {
+        if let Some(s) = slot {
+            let _ = c.set(
+                i,
+                Some(exsolis_common::container::ItemStack::new(s.item, s.amount)),
+            );
+        }
+    }
+    c
+}
+
+fn apply_container_slots(
+    inv: &mut exsolis_common::inventory::Inventory,
+    c: &exsolis_common::container::Container,
+) {
+    let mut slots = *inv.slots();
+    for (i, slot) in c.slots().iter().enumerate() {
+        if i >= slots.len() {
+            break;
+        }
+        slots[i] = slot.map(|s| exsolis_common::inventory::Slot {
+            item: s.item,
+            amount: s.count,
+        });
+    }
+    inv.replace_slots(slots);
+}
+
 pub(crate) fn apply_script_requests(
     requests: Vec<ScriptRequest>,
     mut commands: Commands,
@@ -1438,6 +1544,7 @@ pub(crate) fn apply_script_requests(
     inventories: &mut Query<&mut crate::Inventory>,
     hotbar_log: &mut crate::inventory_sync::HotbarSyncLog,
     ui_state: &mut crate::ui_state::UiStateStore,
+    inv_changed: &mut MessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
     for req in requests {
         match req {
@@ -1480,12 +1587,20 @@ pub(crate) fn apply_script_requests(
                 description,
                 category,
             } => {
-                outgoing.write(OutgoingPacket::broadcast(ServerMessage::RegisterKeybind {
-                    id,
-                    default_key,
-                    description,
-                    category,
-                }));
+                static REGISTERED_KEYBINDS: std::sync::OnceLock<
+                    std::sync::Mutex<std::collections::HashSet<String>>,
+                > = std::sync::OnceLock::new();
+                let set = REGISTERED_KEYBINDS
+                    .get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+                let mut set = set.lock().unwrap_or_else(|e| e.into_inner());
+                if set.insert(id.clone()) {
+                    outgoing.write(OutgoingPacket::broadcast(ServerMessage::RegisterKeybind {
+                        id,
+                        default_key,
+                        description,
+                        category,
+                    }));
+                }
             }
             ScriptRequest::SetBlock { pos, block } => {
                 if blocks.0.def(block).is_none() {
@@ -1533,7 +1648,50 @@ pub(crate) fn apply_script_requests(
                     blocks,
                     &mut outgoing,
                     &mut *hotbar_log,
-                    ui_state,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::GiveBlockName {
+                player_id,
+                name,
+                amount,
+            } => {
+                let Some(block) = blocks.id(&name) else {
+                    warn!("scripting: give_block_name: unknown block {name:?}");
+                    continue;
+                };
+                if blocks.is_air(block) || blocks.0.def(block).is_some_and(|d| d.hidden) {
+                    warn!("scripting: give_block_name: refused {name:?}");
+                    continue;
+                }
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    warn!("scripting: give_block_name: unknown player {player_id}");
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    warn!("scripting: give_block_name: player {player_id} has no inventory");
+                    continue;
+                };
+                let mut remaining = amount;
+                while remaining > 0 {
+                    let chunk = remaining.min(exsolis_common::inventory::MAX_STACK as u16) as u8;
+                    let fitted = chunk - inventory.add_item(block, chunk);
+                    remaining -= fitted as u16;
+                    if fitted < chunk {
+                        warn!(
+                            "scripting: give_block_name: {remaining} of {name:?} did not fit in player {player_id} inventory — dropped"
+                        );
+                        break;
+                    }
+                }
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
                 );
             }
             ScriptRequest::StashHeld { player_id } => {
@@ -1554,7 +1712,250 @@ pub(crate) fn apply_script_requests(
                     blocks,
                     &mut outgoing,
                     &mut *hotbar_log,
-                    ui_state,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::SelectHotbar { player_id, index } => {
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                inventory.select(index);
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::InventoryClick {
+                player_id,
+                index,
+                right,
+            } => {
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                if (index as usize) >= exsolis_common::inventory::INVENTORY_SIZE {
+                    warn!("scripting: inventory_click: slot {index} out of range");
+                    continue;
+                }
+                if inventory.click(index as usize, right) {
+                    let inv = inventory.clone();
+                    crate::inventory_sync::send_inventory_sync(
+                        player_id,
+                        &inv,
+                        blocks,
+                        &mut outgoing,
+                        &mut *hotbar_log,
+                        inv_changed,
+                    );
+                }
+            }
+            ScriptRequest::ContainerSet {
+                player_id,
+                container_id,
+                index,
+                item,
+                count,
+            } => {
+                if !main_container_id_ok(&container_id) {
+                    warn!("scripting: container_set: unknown container {container_id:?}");
+                    continue;
+                }
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                let mut c = inventory_to_container(&inventory, &container_id);
+                let stack =
+                    (count > 0).then_some(exsolis_common::container::ItemStack::new(item, count));
+                if !c.set(index as usize, stack) {
+                    warn!("scripting: container_set: slot {index} out of range");
+                    continue;
+                }
+                apply_container_slots(&mut inventory, &c);
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::ContainerSwap {
+                player_id,
+                container_id,
+                a,
+                b,
+            } => {
+                if !main_container_id_ok(&container_id) {
+                    warn!("scripting: container_swap: unknown container {container_id:?}");
+                    continue;
+                }
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                let mut c = inventory_to_container(&inventory, &container_id);
+                if !c.swap(a as usize, b as usize) {
+                    continue;
+                }
+                apply_container_slots(&mut inventory, &c);
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::ContainerMove {
+                player_id,
+                container_id,
+                from,
+                to,
+            } => {
+                if !main_container_id_ok(&container_id) {
+                    warn!("scripting: container_move: unknown container {container_id:?}");
+                    continue;
+                }
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                let mut c = inventory_to_container(&inventory, &container_id);
+                if !c.move_stack(from as usize, to as usize) {
+                    continue;
+                }
+                apply_container_slots(&mut inventory, &c);
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::ContainerSplit {
+                player_id,
+                container_id,
+                from,
+                to,
+                amount,
+            } => {
+                if !main_container_id_ok(&container_id) {
+                    warn!("scripting: container_split: unknown container {container_id:?}");
+                    continue;
+                }
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                let mut c = inventory_to_container(&inventory, &container_id);
+                let amt = if amount == 0 { None } else { Some(amount) };
+                if c.split(from as usize, to as usize, amt) == 0 {
+                    continue;
+                }
+                apply_container_slots(&mut inventory, &c);
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::ContainerMerge {
+                player_id,
+                container_id,
+                from,
+                to,
+            } => {
+                if !main_container_id_ok(&container_id) {
+                    warn!("scripting: container_merge: unknown container {container_id:?}");
+                    continue;
+                }
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                let mut c = inventory_to_container(&inventory, &container_id);
+                if c.merge(from as usize, to as usize) == 0 {
+                    continue;
+                }
+                apply_container_slots(&mut inventory, &c);
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::ContainerTransfer {
+                player_id,
+                from_container,
+                from,
+                to_container,
+                to,
+                amount,
+            } => {
+                if !main_container_id_ok(&from_container) || !main_container_id_ok(&to_container) {
+                    warn!(
+                        "scripting: container_transfer: unsupported container {from_container:?}->{to_container:?}"
+                    );
+                    continue;
+                }
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                // Both container ids map to the player's main inventory (only supported case).
+                let mut c = inventory_to_container(&inventory, &from_container);
+                let amt = if amount == 0 { None } else { Some(amount) };
+                if c.transfer_within(from as usize, to as usize, amt) == 0 {
+                    continue;
+                }
+                apply_container_slots(&mut inventory, &c);
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
                 );
             }
             ScriptRequest::SpawnEntity {

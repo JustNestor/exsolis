@@ -49,6 +49,15 @@ pub enum WidgetKind {
     Cursor,
 }
 
+/// Internal metadata for a windowed virtualized v-for container.
+/// Present only on evaluated nodes (not parsed templates).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VirtualWindowMeta {
+    pub total_count: usize,
+    pub window_start: usize,
+    pub window_end: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct WidgetDef {
     pub kind: WidgetKind,
@@ -79,6 +88,8 @@ pub struct WidgetDef {
     pub key_expr: Option<String>,
     /// Stable runtime identity for reconciliation (set during eval).
     pub runtime_key: Option<String>,
+    /// Window metadata for virtualized scroll containers (evaluated only).
+    pub virtual_window: Option<VirtualWindowMeta>,
 }
 
 #[derive(Debug, Clone)]
@@ -142,9 +153,14 @@ const STYLE_ATTRS: &[&str] = &[
     "scrollbar",
     "scrollbar-color",
     "scrollbar-track",
+    // virtualized scroll
+    "virtual",
+    "item-height",
+    "overscan",
     // root only
     "anchor",
     "modal",
+    "cache",
     // styling
     "bg",
     "color",
@@ -219,6 +235,7 @@ fn convert(
         v_for: None,
         key_expr: None,
         runtime_key: None,
+        virtual_window: None,
     };
 
     for a in node.attributes() {
@@ -258,7 +275,7 @@ fn convert(
             warnings.push("<img>: child elements are ignored".into());
         }
         match def.src.take() {
-            Some(s) if is_valid_img_src(&s) => def.src = Some(s),
+            Some(s) if is_valid_img_src(&s) || is_template_src(&s) => def.src = Some(s),
             Some(s) => warnings.push(format!(
                 "<img>: invalid `src` {s:?} (needs a relative .png/.jpg/.jpeg path inside assets/ui, or `block#namespace:name`)"
             )),
@@ -306,6 +323,7 @@ fn convert(
                     v_for: None,
                     key_expr: None,
                     runtime_key: None,
+                    virtual_window: None,
                 });
             }
         }
@@ -352,6 +370,21 @@ fn is_synthetic_img_src(src: &str, prefix: &str) -> bool {
         && item
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+}
+
+/// Template-time `src` may contain `{{expr}}` placeholders (resolved by runtime).
+/// We accept it syntactically here and enforce real path safety after interpolation.
+pub fn is_template_src(src: &str) -> bool {
+    if src.is_empty() || src.len() > 256 {
+        return false;
+    }
+    if !src.contains("{{") || !src.contains("}}") {
+        return false;
+    }
+    src.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '_' | '-' | '.' | '/' | ':' | '#' | '{' | '}' | ' ')
+    })
 }
 
 pub fn is_valid_img_src(src: &str) -> bool {
@@ -451,6 +484,18 @@ mod tests {
         let ui = parse_ui(r#"<img src="../x.png"/>"#).unwrap();
         assert_eq!(ui.warnings.len(), 1);
         assert!(ui.root.src.is_none());
+    }
+
+    #[test]
+    fn img_src_template_is_allowed_at_parse_time() {
+        let ui = parse_ui(r#"<div><img src="{{c.img}}" alt="?"/></div>"#).unwrap();
+        assert!(ui.warnings.is_empty(), "warnings: {:?}", ui.warnings);
+        let i = &ui.root.children[0];
+        assert_eq!(i.src.as_deref(), Some("{{c.img}}"));
+
+        let ui = parse_ui(r#"<img src="item#{{name}}"/>"#).unwrap();
+        assert!(ui.warnings.is_empty(), "warnings: {:?}", ui.warnings);
+        assert_eq!(ui.root.src.as_deref(), Some("item#{{name}}"));
     }
 
     #[test]

@@ -27,6 +27,7 @@ bevy_time.workspace = true
 bevy_transform.workspace = true
 bevy_tasks.workspace = true
 bevy_log.workspace = true
+tracing.workspace = true
 bevy_diagnostic.workspace = true
 bevy_renet.workspace = true
 

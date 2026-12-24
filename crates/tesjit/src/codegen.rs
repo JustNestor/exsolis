@@ -1335,10 +1335,12 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
         if !self.rodata.contains_key(text) {
             let mut desc = cranelift_module::DataDescription::new();
             desc.define(bytes.to_vec().into_boxed_slice());
+            static STR_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = STR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let id = self
                 .module
                 .declare_data(
-                    &format!("__tesjit_str_{}", self.rodata.len()),
+                    &format!("__tesjit_str_{n}"),
                     Linkage::Local,
                     false,
                     false,

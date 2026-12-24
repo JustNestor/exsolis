@@ -209,7 +209,7 @@ pub fn decode_block(
             .zip(quad.uvs.iter())
             .map(|(c, uv)| {
                 let (sx, sy) = map(project(c).0, project(c).1);
-                (sx, sy, (c[0] + c[2]) - c[1], uv[0], uv[1])
+                (sx, sy, c[0] + c[1] + c[2], uv[0], uv[1])
             })
             .collect();
         for tri in [(0, 1, 2), (0, 2, 3)] {
@@ -239,7 +239,7 @@ pub fn decode_block(
             .zip(tri.uvs.iter())
             .map(|(v, uv)| {
                 let (sx, sy) = map(project(v).0, project(v).1);
-                (sx, sy, (v[0] + v[2]) - v[1], uv[0], uv[1])
+                (sx, sy, v[0] + v[1] + v[2], uv[0], uv[1])
             })
             .collect();
         draw_tri(
@@ -272,7 +272,7 @@ fn depth_of(quad: &BakedQuad) -> f32 {
         xyz += c[0] + c[2];
         y += c[1];
     }
-    xyz / 4.0 - y / 4.0
+    xyz / 4.0 + y / 4.0
 }
 
 fn shade_for(normal: &[f32; 3]) -> f32 {

@@ -6,6 +6,7 @@
 //! only real changes go over the wire.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use bevy_ecs::prelude::*;
 use exsolis_common::{PlayerId, ServerMessage, UiPatchOp, UiValue};
@@ -16,6 +17,37 @@ use crate::net::OutgoingPacket;
 struct ScreenState {
     xml: String,
     state: UiValue,
+}
+
+fn ui_value_stats(value: &UiValue) -> (usize, usize, usize) {
+    // (nodes, arrays, maps)
+    match value {
+        UiValue::Array(items) => {
+            let mut nodes = 1usize;
+            let mut arrays = 1usize;
+            let mut maps = 0usize;
+            for item in items {
+                let (n, a, m) = ui_value_stats(item);
+                nodes += n;
+                arrays += a;
+                maps += m;
+            }
+            (nodes, arrays, maps)
+        }
+        UiValue::Map(items) => {
+            let mut nodes = 1usize;
+            let mut arrays = 0usize;
+            let mut maps = 1usize;
+            for item in items.values() {
+                let (n, a, m) = ui_value_stats(item);
+                nodes += n;
+                arrays += a;
+                maps += m;
+            }
+            (nodes, arrays, maps)
+        }
+        _ => (1, 0, 0),
+    }
 }
 
 /// Per-player mounted UI state.
@@ -35,6 +67,18 @@ impl UiStateStore {
     ) {
         let id = id.into();
         let xml = xml.into();
+        let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
+        let xml_bytes = xml.len();
+        tracing::info!(
+            target: "ui.perf",
+            player = ?player_id,
+            screen = %id,
+            xml_bytes,
+            state_nodes,
+            state_arrays,
+            state_maps,
+            "UiStateStore mount"
+        );
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiMount {
@@ -61,8 +105,17 @@ impl UiStateStore {
             return false;
         };
         if screen.state == state {
+            tracing::debug!(
+                target: "ui.perf",
+                player = ?player_id,
+                screen = %id,
+                changed = false,
+                patch_count = 0usize,
+                "UiStateStore replace skipped"
+            );
             return false;
         }
+        let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
         screen.state = state.clone();
         outgoing.write(OutgoingPacket::to(
             player_id,
@@ -71,6 +124,18 @@ impl UiStateStore {
                 patches: vec![UiPatchOp::Replace { state }],
             },
         ));
+        tracing::debug!(
+            target: "ui.perf",
+            player = ?player_id,
+            screen = %id,
+            changed = true,
+            patch_count = 1usize,
+            patch_kind = "replace",
+            state_nodes,
+            state_arrays,
+            state_maps,
+            "UiStateStore replace"
+        );
         true
     }
 
@@ -83,10 +148,22 @@ impl UiStateStore {
         id: &str,
         state: UiValue,
     ) -> bool {
+        let _span =
+            tracing::debug_span!("ui.patch_object", player = ?player_id, screen = %id).entered();
+        let started = Instant::now();
         let Some(old) = self.get(player_id, id).cloned() else {
             return false;
         };
         if old == state {
+            tracing::debug!(
+                target: "ui.perf",
+                player = ?player_id,
+                screen = %id,
+                changed = false,
+                patch_count = 0usize,
+                elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                "UiStateStore patch_object skipped"
+            );
             return false;
         }
         let (UiValue::Map(old_map), UiValue::Map(new_map)) = (&old, &state) else {
@@ -94,6 +171,7 @@ impl UiStateStore {
         };
 
         let mut changed = false;
+        let mut emitted_patches: usize = 0;
         let keys: Vec<String> = new_map.keys().cloned().collect();
         for k in keys {
             let Some(new_v) = new_map.get(&k) else {
@@ -108,6 +186,7 @@ impl UiStateStore {
                             let path = format!("{k}.{i}");
                             if self.set_path(outgoing, player_id, id, &path, nv.clone()) {
                                 changed = true;
+                                emitted_patches += 1;
                             }
                         }
                     }
@@ -116,6 +195,7 @@ impl UiStateStore {
             }
             if self.set_path(outgoing, player_id, id, &k, new_v.clone()) {
                 changed = true;
+                emitted_patches += 1;
             }
         }
         let removed: Vec<String> = old_map
@@ -126,6 +206,7 @@ impl UiStateStore {
         for k in removed {
             if self.remove_path(outgoing, player_id, id, &k) {
                 changed = true;
+                emitted_patches += 1;
             }
         }
         // If nothing emitted due to some edge case, still ensure state is in sync.
@@ -134,6 +215,15 @@ impl UiStateStore {
                 screen.state = state;
             }
         }
+        tracing::debug!(
+            target: "ui.perf",
+            player = ?player_id,
+            screen = %id,
+            changed,
+            emitted_patches,
+            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+            "UiStateStore patch_object"
+        );
         changed
     }
 
@@ -224,6 +314,13 @@ impl UiStateStore {
 
     pub fn clear_player(&mut self, player_id: PlayerId) {
         self.screens.remove(&player_id);
+    }
+
+    pub fn open_screen_ids(&self, player_id: PlayerId) -> Vec<String> {
+        self.screens
+            .get(&player_id)
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
     }
 }
 
@@ -407,5 +504,76 @@ mod tests {
         set_path_value(&mut root, "a", UiValue::from(1i32));
         remove_path_value(&mut root, "a");
         assert_eq!(get_path(&root, "a"), None);
+    }
+
+    #[test]
+    fn baseline_2000_creative_items_state_metrics() {
+        // Synthetic measurement for exsolis-4o2.1 acceptance: 2000+ items.
+        // Not a perf assertion (env-dependent); prints baseline numbers for handoff.
+        use std::collections::BTreeMap;
+        use std::time::Instant;
+
+        let started = Instant::now();
+        let mut creative = Vec::new();
+        for row_i in 0..223usize {
+            // 223*9 = 2007 items
+            let mut cells = Vec::new();
+            for col in 0..9usize {
+                let idx = row_i * 9 + col;
+                let mut cell = BTreeMap::new();
+                cell.insert(
+                    "name".to_string(),
+                    UiValue::from(format!("exsolis:block_{idx}")),
+                );
+                cell.insert(
+                    "img".to_string(),
+                    UiValue::from(format!("block#exsolis:block_{idx}")),
+                );
+                cells.push(UiValue::Map(cell));
+            }
+            let mut row = BTreeMap::new();
+            row.insert("i".to_string(), UiValue::from(row_i as i64));
+            row.insert("cells".to_string(), UiValue::Array(cells));
+            creative.push(UiValue::Map(row));
+        }
+        let mut slots = Vec::new();
+        for i in 9..36usize {
+            let mut entry = BTreeMap::new();
+            entry.insert("index".to_string(), UiValue::from(i as i64));
+            entry.insert("item".to_string(), UiValue::Null);
+            slots.push(UiValue::Map(entry));
+        }
+        let mut slots2 = Vec::new();
+        for i in 0..9usize {
+            let mut entry = BTreeMap::new();
+            entry.insert("index".to_string(), UiValue::from(i as i64));
+            entry.insert("item".to_string(), UiValue::Null);
+            entry.insert("selected_bg".to_string(), UiValue::from("#777777"));
+            slots2.push(UiValue::Map(entry));
+        }
+        let mut root = BTreeMap::new();
+        root.insert("title".to_string(), UiValue::from("Inventory"));
+        root.insert("slots".to_string(), UiValue::Array(slots));
+        root.insert("slots2".to_string(), UiValue::Array(slots2));
+        root.insert("selected".to_string(), UiValue::from(0i64));
+        root.insert("held_item".to_string(), UiValue::Null);
+        root.insert("creative".to_string(), UiValue::Array(creative));
+        let state = UiValue::Map(root);
+        let build_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let (nodes, arrays, maps) = ui_value_stats(&state);
+        let json = serde_json::to_string(&state).unwrap();
+        let bincode = bincode::serialize(&exsolis_common::ServerMessage::UiMount {
+            id: "inv".to_string(),
+            xml: "<div/>".to_string(),
+            state: state.clone(),
+        })
+        .unwrap();
+        eprintln!(
+            "[4o2.1 baseline] creative_items=2007 rows=223 build_ms={build_ms:.3} ui_nodes={nodes} arrays={arrays} maps={maps} json_bytes={} bincode_mount_bytes={}",
+            json.len(),
+            bincode.len()
+        );
+        assert!(nodes > 2000, "expected 2000+ nodes, got {nodes}");
+        assert!(json.len() > 100_000, "expected large JSON payload");
     }
 }

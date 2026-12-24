@@ -4,5 +4,5 @@ declare function log(x: f64): void;
 
 export function on_tick(): void {
   let w: i64 = world_token();
-  log(w as f64);
+ // log(w as f64);
 }

@@ -82,6 +82,8 @@ pub const EVENTS: &[(&str, &[Ty])] = &[
     ("ui_action", &[Ty::Str, Ty::Str, Ty::Str, Ty::Str, Ty::Str]),
     ("ui_drag", &[Ty::Str, Ty::Str, Ty::Str, Ty::Str, Ty::Str]),
     ("keybind_action", &[Ty::Str, Ty::Str, Ty::Bool]),
+    ("creative_give", &[Ty::Str, Ty::Str]),
+    ("inventory_changed", &[Ty::Str]),
 ];
 
 /// Handler name for an event, e.g. `on_place_block`.
@@ -231,6 +233,40 @@ thread_local! {
     /// the duration of `ts_tick_system`.
     static TS_RESOURCES: std::cell::RefCell<HashMap<String, ResourceSlot>> =
         std::cell::RefCell::new(HashMap::new());
+    /// JSON block names list (creative catalog source), installed per tick.
+    static TS_BLOCK_NAMES_JSON: std::cell::RefCell<String> =
+        std::cell::RefCell::new("[]".to_owned());
+    /// Generic block catalog metadata (name, img), installed per tick.
+    static TS_BLOCK_CATALOG: std::cell::RefCell<Vec<(String, String)>> =
+        std::cell::RefCell::new(Vec::new());
+    /// Per-player inventory snapshots as JSON, installed per tick.
+    static TS_INV_SNAPSHOTS: std::cell::RefCell<HashMap<String, String>> =
+        std::cell::RefCell::new(HashMap::new());
+    /// Per-player generic inventory data for mod composition, installed per tick.
+    static TS_INV_DATA: std::cell::RefCell<HashMap<String, TsInvData>> =
+        std::cell::RefCell::new(HashMap::new());
+    /// Per-player generic container snapshots as JSON, keyed by "player\0container_id".
+    static TS_CONTAINER_SNAPSHOTS: std::cell::RefCell<HashMap<String, String>> =
+        std::cell::RefCell::new(HashMap::new());
+    /// Per-player open UI screen ids, installed per tick.
+    static TS_UI_OPEN: std::cell::RefCell<HashMap<String, Vec<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[derive(Clone, Default)]
+struct TsInvSlot {
+    id: i32,
+    count: i32,
+    name: String,
+    img: String,
+    short: String,
+}
+
+#[derive(Clone, Default)]
+struct TsInvData {
+    selected: i32,
+    slots: Vec<Option<TsInvSlot>>,
+    held: Option<TsInvSlot>,
 }
 
 /// One resource exposed to JIT systems this tick.
@@ -416,6 +452,10 @@ fn queue(req: ScriptRequest) {
 /// module that produced it, which the host keeps alive.
 unsafe fn ts_str(s: i64) -> String {
     unsafe {
+        if s == 0 {
+            warn!("ts mod: null string pointer passed to host");
+            return String::new();
+        }
         let len = *(s as *const i64) as usize;
         let bytes = std::slice::from_raw_parts((s as *const u8).add(8), len);
         String::from_utf8_lossy(bytes).into_owned()
@@ -528,6 +568,12 @@ fn host_fns() -> Vec<HostFn> {
             host_ui_patch_replace as *const u8,
         ),
         HostFn::new(
+            "inventory_ui_patch_dynamic",
+            vec![Ty::Str, Ty::Str],
+            Ty::Void,
+            host_inventory_ui_patch_dynamic as *const u8,
+        ),
+        HostFn::new(
             "ui_hide",
             vec![Ty::Str, Ty::Str],
             Ty::Void,
@@ -600,11 +646,242 @@ fn host_fns() -> Vec<HostFn> {
             Ty::Void,
             host_register_keybind as *const u8,
         ),
+        HostFn::new(
+            "block_names_json",
+            vec![],
+            Ty::Str,
+            host_block_names_json as *const u8,
+        ),
+        HostFn::new(
+            "inventory_snapshot",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_snapshot as *const u8,
+        ),
+        HostFn::new(
+            "container_snapshot",
+            vec![Ty::Str, Ty::Str],
+            Ty::Str,
+            host_container_snapshot as *const u8,
+        ),
+        HostFn::new(
+            "container_slot_count",
+            vec![Ty::Str, Ty::Str],
+            Ty::I32,
+            host_container_slot_count as *const u8,
+        ),
+        HostFn::new(
+            "container_get",
+            vec![Ty::Str, Ty::Str, Ty::I32],
+            Ty::Str,
+            host_container_get as *const u8,
+        ),
+        HostFn::new(
+            "container_set",
+            vec![Ty::Str, Ty::Str, Ty::I32, Ty::I32, Ty::I32],
+            Ty::Void,
+            host_container_set as *const u8,
+        ),
+        HostFn::new(
+            "container_swap",
+            vec![Ty::Str, Ty::Str, Ty::I32, Ty::I32],
+            Ty::Void,
+            host_container_swap as *const u8,
+        ),
+        HostFn::new(
+            "container_move",
+            vec![Ty::Str, Ty::Str, Ty::I32, Ty::I32],
+            Ty::Void,
+            host_container_move as *const u8,
+        ),
+        HostFn::new(
+            "container_split",
+            vec![Ty::Str, Ty::Str, Ty::I32, Ty::I32, Ty::I32],
+            Ty::Void,
+            host_container_split as *const u8,
+        ),
+        HostFn::new(
+            "container_merge",
+            vec![Ty::Str, Ty::Str, Ty::I32, Ty::I32],
+            Ty::Void,
+            host_container_merge as *const u8,
+        ),
+        HostFn::new(
+            "container_transfer",
+            vec![Ty::Str, Ty::Str, Ty::I32, Ty::Str, Ty::I32, Ty::I32],
+            Ty::Void,
+            host_container_transfer as *const u8,
+        ),
+        HostFn::new(
+            "give_block_name",
+            vec![Ty::Str, Ty::Str, Ty::I32],
+            Ty::Void,
+            host_give_block_name as *const u8,
+        ),
+        HostFn::new(
+            "stash_held",
+            vec![Ty::Str],
+            Ty::Void,
+            host_stash_held as *const u8,
+        ),
+        HostFn::new(
+            "inventory_click",
+            vec![Ty::Str, Ty::I32, Ty::Bool],
+            Ty::Void,
+            host_inventory_click as *const u8,
+        ),
+        HostFn::new(
+            "select_hotbar_slot",
+            vec![Ty::Str, Ty::I32],
+            Ty::Void,
+            host_select_hotbar_slot as *const u8,
+        ),
+        HostFn::new(
+            "ui_is_open",
+            vec![Ty::Str, Ty::Str],
+            Ty::Bool,
+            host_ui_is_open as *const u8,
+        ),
+        HostFn::new(
+            "str_cat",
+            vec![Ty::Str, Ty::Str],
+            Ty::Str,
+            host_str_cat as *const u8,
+        ),
+        HostFn::new(
+            "i32_to_str",
+            vec![Ty::I32],
+            Ty::Str,
+            host_i32_to_str as *const u8,
+        ),
+        HostFn::new(
+            "parse_i32",
+            vec![Ty::Str],
+            Ty::I32,
+            host_parse_i32 as *const u8,
+        ),
+        HostFn::new(
+            "ui_action_arg",
+            vec![Ty::Str],
+            Ty::Str,
+            host_ui_action_arg as *const u8,
+        ),
+        HostFn::new(
+            "ui_action_is_right",
+            vec![Ty::Str],
+            Ty::Bool,
+            host_ui_action_is_right as *const u8,
+        ),
+        HostFn::new(
+            "inventory_selected",
+            vec![Ty::Str],
+            Ty::I32,
+            host_inventory_selected as *const u8,
+        ),
+        HostFn::new(
+            "inventory_slot_img",
+            vec![Ty::Str, Ty::I32],
+            Ty::Str,
+            host_inventory_slot_img as *const u8,
+        ),
+        HostFn::new(
+            "inventory_slot_count",
+            vec![Ty::Str, Ty::I32],
+            Ty::I32,
+            host_inventory_slot_count as *const u8,
+        ),
+        HostFn::new(
+            "inventory_slot_name",
+            vec![Ty::Str, Ty::I32],
+            Ty::Str,
+            host_inventory_slot_name as *const u8,
+        ),
+        HostFn::new(
+            "inventory_slot_short",
+            vec![Ty::Str, Ty::I32],
+            Ty::Str,
+            host_inventory_slot_short as *const u8,
+        ),
+        HostFn::new(
+            "inventory_held_img",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_held_img as *const u8,
+        ),
+        HostFn::new(
+            "inventory_held_count",
+            vec![Ty::Str],
+            Ty::I32,
+            host_inventory_held_count as *const u8,
+        ),
+        HostFn::new(
+            "inventory_held_name",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_held_name as *const u8,
+        ),
+        HostFn::new(
+            "inventory_held_short",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_held_short as *const u8,
+        ),
+        HostFn::new(
+            "inventory_hud_state_json",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_hud_state_json as *const u8,
+        ),
+        HostFn::new(
+            "inventory_ui_state_json",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_ui_state_json as *const u8,
+        ),
+        HostFn::new(
+            "inventory_main_slots_json",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_main_slots_json as *const u8,
+        ),
+        HostFn::new(
+            "inventory_hotbar_slots_json",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_hotbar_slots_json as *const u8,
+        ),
+        HostFn::new(
+            "inventory_held_item_json",
+            vec![Ty::Str],
+            Ty::Str,
+            host_inventory_held_item_json as *const u8,
+        ),
+        HostFn::new(
+            "block_catalog_count",
+            vec![],
+            Ty::I32,
+            host_block_catalog_count as *const u8,
+        ),
+        HostFn::new(
+            "block_catalog_name",
+            vec![Ty::I32],
+            Ty::Str,
+            host_block_catalog_name as *const u8,
+        ),
+        HostFn::new(
+            "block_catalog_img",
+            vec![Ty::I32],
+            Ty::Str,
+            host_block_catalog_img as *const u8,
+        ),
     ]
 }
 
 extern "C" fn host_log(x: f64) {
-    info!("[ts mod] {x}");
+    // Mod-facing numeric debug print. Demo/example mods call this per-tick,
+    // so INFO here floods server logs (pointers, counters, ...). Keep it
+    // opt-in via debug logging instead.
+    debug!("[ts mod] {x}");
 }
 extern "C" fn host_world_token() -> i64 {
     with_pull(|ctx| ctx.world as i64).unwrap_or(0)
@@ -1133,8 +1410,171 @@ fn parse_player_id(s: &str) -> Option<PlayerId> {
     s.parse::<PlayerId>().ok()
 }
 
+fn container_snapshot_json(
+    container_id: &str,
+    inv: &crate::Inventory,
+    blocks: Option<&exsolis_common::BlockRegistry>,
+) -> String {
+    let mut slots: Vec<serde_json::Value> =
+        Vec::with_capacity(exsolis_common::inventory::INVENTORY_SIZE);
+    for (i, slot) in inv.slots().iter().enumerate() {
+        let item = slot.map(|s| {
+            let mut v = serde_json::json!({"item": s.item, "count": s.amount});
+            if let Some(def) = blocks.and_then(|r| r.def(s.item)) {
+                v["name"] = serde_json::json!(def.name);
+                let prefix = if def.placeable { "block#" } else { "item#" };
+                v["img"] = serde_json::json!(format!("{prefix}{}", def.name));
+            }
+            v
+        });
+        slots.push(serde_json::json!({"index": i, "item": item}));
+    }
+    serde_json::json!({
+        "id": container_id,
+        "slot_count": exsolis_common::inventory::INVENTORY_SIZE,
+        "max_stack": exsolis_common::inventory::MAX_STACK,
+        "slots": slots,
+    })
+    .to_string()
+}
+
+fn inventory_snapshot_json(
+    inv: &crate::Inventory,
+    blocks: Option<&exsolis_common::BlockRegistry>,
+) -> String {
+    fn slot_json(
+        slot: Option<exsolis_common::inventory::Slot>,
+        blocks: Option<&exsolis_common::BlockRegistry>,
+    ) -> serde_json::Value {
+        let Some(s) = slot else {
+            return serde_json::Value::Null;
+        };
+        let Some(reg) = blocks else {
+            return serde_json::json!({"id": s.item, "count": s.amount});
+        };
+        let Some(def) = reg.def(s.item) else {
+            return serde_json::Value::Null;
+        };
+        let prefix = if def.placeable { "block#" } else { "item#" };
+        serde_json::json!({
+            "id": s.item,
+            "count": s.amount,
+            "name": def.name,
+            "img": format!("{prefix}{}", def.name),
+        })
+    }
+
+    let mut slots = Vec::with_capacity(exsolis_common::inventory::INVENTORY_SIZE);
+    for i in 0..exsolis_common::inventory::INVENTORY_SIZE {
+        let s = inv.0.slots().get(i).copied().flatten();
+        slots.push(serde_json::json!({
+            "index": i,
+            "item": slot_json(s, blocks),
+        }));
+    }
+    let held = slot_json(inv.0.held(), blocks);
+    let out = serde_json::json!({
+        "selected": inv.selected_index(),
+        "slots": slots,
+        "held": held,
+    });
+    out.to_string()
+}
+
+fn inv_data_from_inventory(
+    inv: &crate::Inventory,
+    blocks: Option<&exsolis_common::BlockRegistry>,
+) -> TsInvData {
+    let slot = |s: Option<exsolis_common::inventory::Slot>| -> Option<TsInvSlot> {
+        let s = s?;
+        let reg = blocks?;
+        let def = reg.def(s.item)?;
+        let prefix = if def.placeable { "block#" } else { "item#" };
+        let short = def
+            .name
+            .rsplit(':')
+            .next()
+            .and_then(|n| n.chars().next())
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+        Some(TsInvSlot {
+            id: i32::from(s.item),
+            count: i32::from(s.amount),
+            name: def.name.clone(),
+            img: format!("{prefix}{}", def.name),
+            short,
+        })
+    };
+    let mut slots = Vec::with_capacity(exsolis_common::inventory::INVENTORY_SIZE);
+    for i in 0..exsolis_common::inventory::INVENTORY_SIZE {
+        slots.push(slot(inv.0.slots().get(i).copied().flatten()));
+    }
+    TsInvData {
+        selected: inv.selected_index() as i32,
+        slots,
+        held: slot(inv.0.held()),
+    }
+}
+
+fn block_catalog_from_registry(blocks: &exsolis_common::BlockRegistry) -> Vec<(String, String)> {
+    blocks
+        .creative_names()
+        .into_iter()
+        .map(|name| {
+            let prefix = if blocks
+                .id(&name)
+                .and_then(|id| blocks.def(id))
+                .is_some_and(|d| d.placeable)
+            {
+                "block#"
+            } else {
+                "item#"
+            };
+            let img = format!("{prefix}{name}");
+            (name, img)
+        })
+        .collect()
+}
+
+fn json_to_ui_value(v: serde_json::Value) -> exsolis_common::UiValue {
+    match v {
+        serde_json::Value::Null => exsolis_common::UiValue::Null,
+        serde_json::Value::Bool(b) => exsolis_common::UiValue::Bool(b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                exsolis_common::UiValue::I64(i)
+            } else if let Some(u) = n.as_u64() {
+                exsolis_common::UiValue::I64(u as i64)
+            } else {
+                exsolis_common::UiValue::F64(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        serde_json::Value::String(s) => exsolis_common::UiValue::String(s),
+        serde_json::Value::Array(a) => {
+            exsolis_common::UiValue::Array(a.into_iter().map(json_to_ui_value).collect())
+        }
+        serde_json::Value::Object(m) => exsolis_common::UiValue::Map(
+            m.into_iter()
+                .map(|(k, v)| (k, json_to_ui_value(v)))
+                .collect(),
+        ),
+    }
+}
+
 fn parse_ui_value(json: &str) -> exsolis_common::UiValue {
-    serde_json::from_str::<exsolis_common::UiValue>(json).unwrap_or(exsolis_common::UiValue::Null)
+    match serde_json::from_str::<exsolis_common::UiValue>(json) {
+        Ok(v) => v,
+        Err(_) => match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(v) => json_to_ui_value(v),
+            Err(e) => {
+                warn!(
+                    "ts mod: failed to parse UiValue JSON, falling back to Null: {e}; json={}",
+                    json.chars().take(256).collect::<String>()
+                );
+                exsolis_common::UiValue::Null
+            }
+        },
+    }
 }
 
 extern "C" fn host_ui_mount(player_id: i64, id: i64, xml: i64, state_json: i64) {
@@ -1181,6 +1621,46 @@ extern "C" fn host_ui_patch_set(player_id: i64, id: i64, path: i64, value_json: 
     });
 }
 
+extern "C" fn host_inventory_ui_patch_dynamic(player: i64, id: i64) {
+    let (player, id) = unsafe { (ts_str(player), ts_str(id)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: inventory_ui_patch_dynamic bad player id");
+        return;
+    };
+    let patches = TS_INV_DATA.with(|m| {
+        let m = m.borrow();
+        let Some(d) = m.get(&player) else {
+            return Vec::new();
+        };
+        vec![
+            exsolis_common::UiPatchOp::Set {
+                path: "selected".to_owned(),
+                value: exsolis_common::UiValue::I64(d.selected as i64),
+            },
+            exsolis_common::UiPatchOp::Set {
+                path: "slots".to_owned(),
+                value: parse_ui_value(&inventory_main_slots_json_value(d).to_string()),
+            },
+            exsolis_common::UiPatchOp::Set {
+                path: "slots2".to_owned(),
+                value: parse_ui_value(&inventory_hotbar_slots_json_value(d).to_string()),
+            },
+            exsolis_common::UiPatchOp::Set {
+                path: "held_item".to_owned(),
+                value: parse_ui_value(&inventory_held_item_json_value(d).to_string()),
+            },
+        ]
+    });
+    if patches.is_empty() {
+        return;
+    }
+    queue(ScriptRequest::UiPatch {
+        player_id,
+        id,
+        patches,
+    });
+}
+
 extern "C" fn host_ui_patch_replace(player_id: i64, id: i64, state_json: i64) {
     let (player_id, id, state_json) =
         unsafe { (ts_str(player_id), ts_str(id), ts_str(state_json)) };
@@ -1214,6 +1694,609 @@ extern "C" fn host_register_keybind(id: i64, key: i64, description: i64) {
         description,
         category: "mods".to_owned(),
     });
+}
+
+extern "C" fn host_block_names_json() -> i64 {
+    let s = TS_BLOCK_NAMES_JSON.with(|v| v.borrow().clone());
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_snapshot(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_SNAPSHOTS
+        .with(|m| m.borrow().get(&player).cloned())
+        .unwrap_or_else(|| "null".to_owned());
+    tesjit::runtime::host_string(&s)
+}
+
+fn container_snapshot_key(player: &str, container_id: &str) -> String {
+    format!("{player}\0{container_id}")
+}
+
+extern "C" fn host_container_snapshot(player: i64, container_id: i64) -> i64 {
+    let (player, container_id) = unsafe { (ts_str(player), ts_str(container_id)) };
+    let key = container_snapshot_key(&player, &container_id);
+    let s = TS_CONTAINER_SNAPSHOTS
+        .with(|m| m.borrow().get(&key).cloned())
+        .unwrap_or_else(|| "null".to_owned());
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_container_slot_count(player: i64, container_id: i64) -> i32 {
+    let (player, container_id) = unsafe { (ts_str(player), ts_str(container_id)) };
+    let key = container_snapshot_key(&player, &container_id);
+    TS_CONTAINER_SNAPSHOTS.with(|m| {
+        m.borrow()
+            .get(&key)
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .and_then(|v| v.get("slot_count").and_then(|n| n.as_i64()))
+            .unwrap_or(0) as i32
+    })
+}
+
+extern "C" fn host_container_get(player: i64, container_id: i64, index: i32) -> i64 {
+    let (player, container_id) = unsafe { (ts_str(player), ts_str(container_id)) };
+    if index < 0 {
+        return tesjit::runtime::host_string("null");
+    }
+    let key = container_snapshot_key(&player, &container_id);
+    let s = TS_CONTAINER_SNAPSHOTS
+        .with(|m| {
+            m.borrow().get(&key).and_then(|snap| {
+                let v: serde_json::Value = serde_json::from_str(snap).ok()?;
+                let slot = v.get("slots")?.get(index as usize)?;
+                Some(slot.to_string())
+            })
+        })
+        .unwrap_or_else(|| "null".to_owned());
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_container_set(
+    player: i64,
+    container_id: i64,
+    index: i32,
+    item: i32,
+    count: i32,
+) {
+    let (player, container_id) = unsafe { (ts_str(player), ts_str(container_id)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: container_set bad player id");
+        return;
+    };
+    if index < 0 || item < 0 {
+        return;
+    }
+    queue(ScriptRequest::ContainerSet {
+        player_id,
+        container_id,
+        index: index as u16,
+        item: item as u16,
+        count: count.clamp(0, 255) as u8,
+    });
+}
+
+extern "C" fn host_container_swap(player: i64, container_id: i64, a: i32, b: i32) {
+    let (player, container_id) = unsafe { (ts_str(player), ts_str(container_id)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: container_swap bad player id");
+        return;
+    };
+    if a < 0 || b < 0 {
+        return;
+    }
+    queue(ScriptRequest::ContainerSwap {
+        player_id,
+        container_id,
+        a: a as u16,
+        b: b as u16,
+    });
+}
+
+extern "C" fn host_container_move(player: i64, container_id: i64, from: i32, to: i32) {
+    let (player, container_id) = unsafe { (ts_str(player), ts_str(container_id)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: container_move bad player id");
+        return;
+    };
+    if from < 0 || to < 0 {
+        return;
+    }
+    queue(ScriptRequest::ContainerMove {
+        player_id,
+        container_id,
+        from: from as u16,
+        to: to as u16,
+    });
+}
+
+extern "C" fn host_container_split(
+    player: i64,
+    container_id: i64,
+    from: i32,
+    to: i32,
+    amount: i32,
+) {
+    let (player, container_id) = unsafe { (ts_str(player), ts_str(container_id)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: container_split bad player id");
+        return;
+    };
+    if from < 0 || to < 0 || amount < 0 {
+        return;
+    }
+    queue(ScriptRequest::ContainerSplit {
+        player_id,
+        container_id,
+        from: from as u16,
+        to: to as u16,
+        amount: amount.clamp(0, 255) as u8,
+    });
+}
+
+extern "C" fn host_container_merge(player: i64, container_id: i64, from: i32, to: i32) {
+    let (player, container_id) = unsafe { (ts_str(player), ts_str(container_id)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: container_merge bad player id");
+        return;
+    };
+    if from < 0 || to < 0 {
+        return;
+    }
+    queue(ScriptRequest::ContainerMerge {
+        player_id,
+        container_id,
+        from: from as u16,
+        to: to as u16,
+    });
+}
+
+extern "C" fn host_container_transfer(
+    player: i64,
+    from_container: i64,
+    from: i32,
+    to_container: i64,
+    to: i32,
+    amount: i32,
+) {
+    let (player, from_container, to_container) =
+        unsafe { (ts_str(player), ts_str(from_container), ts_str(to_container)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: container_transfer bad player id");
+        return;
+    };
+    if from < 0 || to < 0 || amount < 0 {
+        return;
+    }
+    queue(ScriptRequest::ContainerTransfer {
+        player_id,
+        from_container,
+        from: from as u16,
+        to_container,
+        to: to as u16,
+        amount: amount.clamp(0, 255) as u8,
+    });
+}
+
+extern "C" fn host_give_block_name(player: i64, name: i64, count: i32) {
+    let (player, name) = unsafe { (ts_str(player), ts_str(name)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: give_block_name bad player id");
+        return;
+    };
+    // Resolve name via live block names JSON? No, need registry. Use block id mapping is not available here.
+    // Queue as GiveBlock by resolving through names list is hard; instead queue a special request via name.
+    // Simpler: store block name->id map in thread-local? For now, use ScriptRequest::GiveBlock by looking up from snapshot names not possible.
+    // We'll encode as a Send-like hack not possible. Better add ScriptRequest::GiveBlockName.
+    let amount = count.clamp(1, 64 * 9) as u16;
+    queue(ScriptRequest::GiveBlockName {
+        player_id,
+        name,
+        amount,
+    });
+}
+
+extern "C" fn host_stash_held(player: i64) {
+    let player = unsafe { ts_str(player) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: stash_held bad player id");
+        return;
+    };
+    queue(ScriptRequest::StashHeld { player_id });
+}
+
+extern "C" fn host_inventory_click(player: i64, index: i32, right: bool) {
+    let player = unsafe { ts_str(player) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: inventory_click bad player id");
+        return;
+    };
+    if index < 0 {
+        return;
+    }
+    queue(ScriptRequest::InventoryClick {
+        player_id,
+        index: index as u8,
+        right,
+    });
+}
+
+extern "C" fn host_select_hotbar_slot(player: i64, index: i32) {
+    let player = unsafe { ts_str(player) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: select_hotbar_slot bad player id");
+        return;
+    };
+    if !(0..9).contains(&index) {
+        return;
+    }
+    queue(ScriptRequest::SelectHotbar {
+        player_id,
+        index: index as u8,
+    });
+}
+
+extern "C" fn host_str_cat(a: i64, b: i64) -> i64 {
+    let (a, b) = unsafe { (ts_str(a), ts_str(b)) };
+    let mut s = a;
+    s.push_str(&b);
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_i32_to_str(v: i32) -> i64 {
+    tesjit::runtime::host_string(&v.to_string())
+}
+
+extern "C" fn host_parse_i32(s: i64) -> i32 {
+    let s = unsafe { ts_str(s) };
+    s.trim().parse::<i32>().unwrap_or(-1)
+}
+
+fn ui_action_tokens(data: &str) -> Vec<&str> {
+    data.split_whitespace().collect()
+}
+
+/// Returns the custom-data argument from a UI action payload.
+/// Format: `[modifiers..., mouse-button..., custom_data]`.
+/// If the last token is a known modifier/button, there is no custom arg.
+fn parse_ui_action_arg(data: &str) -> &str {
+    let toks = ui_action_tokens(data);
+    let known = ["ctrl", "shift", "alt", "super", "left", "right", "middle"];
+    match toks.last() {
+        Some(last) if known.contains(last) => "",
+        Some(last) => last,
+        None => "",
+    }
+}
+
+fn ui_action_is_right_str(data: &str) -> bool {
+    ui_action_tokens(data).iter().any(|t| *t == "right")
+}
+
+extern "C" fn host_ui_action_arg(data: i64) -> i64 {
+    let data = unsafe { ts_str(data) };
+    tesjit::runtime::host_string(parse_ui_action_arg(&data))
+}
+
+/// Returns true when the UI action payload includes a secondary (right) click.
+extern "C" fn host_ui_action_is_right(data: i64) -> bool {
+    let data = unsafe { ts_str(data) };
+    ui_action_is_right_str(&data)
+}
+
+extern "C" fn host_inventory_selected(player: i64) -> i32 {
+    let player = unsafe { ts_str(player) };
+    TS_INV_DATA.with(|m| m.borrow().get(&player).map(|d| d.selected).unwrap_or(0))
+}
+
+extern "C" fn host_inventory_slot_img(player: i64, index: i32) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        m.borrow()
+            .get(&player)
+            .and_then(|d| d.slots.get(index as usize))
+            .and_then(|s| s.as_ref())
+            .map(|s| s.img.clone())
+            .unwrap_or_default()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_slot_count(player: i64, index: i32) -> i32 {
+    let player = unsafe { ts_str(player) };
+    TS_INV_DATA.with(|m| {
+        m.borrow()
+            .get(&player)
+            .and_then(|d| d.slots.get(index as usize))
+            .and_then(|s| s.as_ref())
+            .map(|s| s.count)
+            .unwrap_or(0)
+    })
+}
+
+extern "C" fn host_inventory_slot_name(player: i64, index: i32) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        m.borrow()
+            .get(&player)
+            .and_then(|d| d.slots.get(index as usize))
+            .and_then(|s| s.as_ref())
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_slot_short(player: i64, index: i32) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        m.borrow()
+            .get(&player)
+            .and_then(|d| d.slots.get(index as usize))
+            .and_then(|s| s.as_ref())
+            .map(|s| s.short.clone())
+            .unwrap_or_default()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_held_img(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        m.borrow()
+            .get(&player)
+            .and_then(|d| d.held.as_ref())
+            .map(|s| s.img.clone())
+            .unwrap_or_default()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_held_count(player: i64) -> i32 {
+    let player = unsafe { ts_str(player) };
+    TS_INV_DATA.with(|m| {
+        m.borrow()
+            .get(&player)
+            .and_then(|d| d.held.as_ref())
+            .map(|s| s.count)
+            .unwrap_or(0)
+    })
+}
+
+extern "C" fn host_inventory_held_name(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        m.borrow()
+            .get(&player)
+            .and_then(|d| d.held.as_ref())
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_held_short(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        m.borrow()
+            .get(&player)
+            .and_then(|d| d.held.as_ref())
+            .map(|s| s.short.clone())
+            .unwrap_or_default()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_hud_state_json(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        let m = m.borrow();
+        let Some(d) = m.get(&player) else {
+            return "{\"slots\":[]}".to_owned();
+        };
+        let mut slots = Vec::with_capacity(9);
+        for i in 0..9usize {
+            let slot = d.slots.get(i).and_then(|s| s.as_ref());
+            let (bg, border) = if i as i32 == d.selected {
+                ("#c8c8c8", "#ffffff")
+            } else {
+                ("#222222cc", "#555555")
+            };
+            slots.push(serde_json::json!({
+                "index": i,
+                "bg": bg,
+                "border": border,
+                "img": slot.map(|s| s.img.clone()).filter(|s| !s.is_empty()),
+                "count": slot.map(|s| s.count),
+            }));
+        }
+        serde_json::json!({"slots": slots}).to_string()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+fn inventory_main_slots_json_value(d: &TsInvData) -> serde_json::Value {
+    let total_slots = if d.slots.is_empty() { 36usize } else { d.slots.len() };
+    let mut slots = Vec::new();
+    for i in 9..total_slots {
+        let item = d.slots.get(i).and_then(|s| s.as_ref()).map(|s| {
+            serde_json::json!({
+                "count": s.count,
+                "short": s.short,
+                "color": "#6f8f55",
+                "img": s.img,
+            })
+        });
+        slots.push(serde_json::json!({"index": i, "item": item}));
+    }
+    serde_json::Value::Array(slots)
+}
+
+fn inventory_hotbar_slots_json_value(d: &TsInvData) -> serde_json::Value {
+    let mut slots2 = Vec::new();
+    for i in 0..9usize {
+        let selected_bg = if i as i32 == d.selected { "#b5b5b5" } else { "#777777" };
+        let item = d.slots.get(i).and_then(|s| s.as_ref()).map(|s| {
+            serde_json::json!({
+                "count": s.count,
+                "short": s.short,
+                "color": "#6f8f55",
+                "img": s.img,
+            })
+        });
+        slots2.push(serde_json::json!({"index": i, "selected_bg": selected_bg, "item": item}));
+    }
+    serde_json::Value::Array(slots2)
+}
+
+fn inventory_held_item_json_value(d: &TsInvData) -> serde_json::Value {
+    d.held.as_ref().map(|s| {
+        serde_json::json!({
+            "count": s.count,
+            "short": s.short,
+            "color": "#6f8f55",
+            "img": s.img,
+        })
+    }).unwrap_or(serde_json::Value::Null)
+}
+
+extern "C" fn host_inventory_main_slots_json(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        let m = m.borrow();
+        m.get(&player)
+            .map(|d| inventory_main_slots_json_value(d).to_string())
+            .unwrap_or_else(|| "[]".to_owned())
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_hotbar_slots_json(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        let m = m.borrow();
+        m.get(&player)
+            .map(|d| inventory_hotbar_slots_json_value(d).to_string())
+            .unwrap_or_else(|| "[]".to_owned())
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_held_item_json(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|m| {
+        let m = m.borrow();
+        m.get(&player)
+            .map(|d| inventory_held_item_json_value(d).to_string())
+            .unwrap_or_else(|| "null".to_owned())
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let s = TS_INV_DATA.with(|inv_m| {
+        let inv_m = inv_m.borrow();
+        let Some(d) = inv_m.get(&player) else {
+            return "{\"title\":\"Inventory\",\"selected\":0,\"slots\":[],\"slots2\":[],\"held_item\":null,\"creative\":[]}".to_owned();
+        };
+        let total_slots = if d.slots.is_empty() { 36usize } else { d.slots.len() };
+        let mut slots = Vec::new();
+        for i in 9..total_slots {
+            let item = d.slots.get(i).and_then(|s| s.as_ref()).map(|s| {
+                serde_json::json!({
+                    "count": s.count,
+                    "short": s.short,
+                    "color": "#6f8f55",
+                    "img": s.img,
+                })
+            });
+            slots.push(serde_json::json!({"index": i, "item": item}));
+        }
+        let mut slots2 = Vec::new();
+        for i in 0..9usize {
+            let selected_bg = if i as i32 == d.selected { "#b5b5b5" } else { "#777777" };
+            let item = d.slots.get(i).and_then(|s| s.as_ref()).map(|s| {
+                serde_json::json!({
+                    "count": s.count,
+                    "short": s.short,
+                    "color": "#6f8f55",
+                    "img": s.img,
+                })
+            });
+            slots2.push(serde_json::json!({"index": i, "selected_bg": selected_bg, "item": item}));
+        }
+        let held_item = d.held.as_ref().map(|s| {
+            serde_json::json!({
+                "count": s.count,
+                "short": s.short,
+                "color": "#6f8f55",
+                "img": s.img,
+            })
+        });
+        let creative = TS_BLOCK_CATALOG.with(|cat| {
+            let cat = cat.borrow();
+            let mut rows: Vec<serde_json::Value> = Vec::new();
+            let mut idx: usize = 0;
+            let mut row: i32 = 0;
+            while idx < cat.len() {
+                let mut cells: Vec<serde_json::Value> = Vec::new();
+                let mut col = 0;
+                while col < 9 && idx < cat.len() {
+                    let (name, img) = &cat[idx];
+                    cells.push(serde_json::json!({"name": name, "img": img}));
+                    col += 1;
+                    idx += 1;
+                }
+                rows.push(serde_json::json!({"i": row, "cells": cells}));
+                row += 1;
+            }
+            rows
+        });
+        serde_json::json!({
+            "title": "Inventory",
+            "selected": d.selected,
+            "slots": slots,
+            "slots2": slots2,
+            "held_item": held_item,
+            "creative": creative,
+        })
+        .to_string()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_block_catalog_count() -> i32 {
+    TS_BLOCK_CATALOG.with(|v| v.borrow().len() as i32)
+}
+
+extern "C" fn host_block_catalog_name(index: i32) -> i64 {
+    let s = TS_BLOCK_CATALOG.with(|v| {
+        v.borrow()
+            .get(index as usize)
+            .map(|(n, _)| n.clone())
+            .unwrap_or_default()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_block_catalog_img(index: i32) -> i64 {
+    let s = TS_BLOCK_CATALOG.with(|v| {
+        v.borrow()
+            .get(index as usize)
+            .map(|(_, img)| img.clone())
+            .unwrap_or_default()
+    });
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_ui_is_open(player: i64, id: i64) -> bool {
+    let (player, id) = unsafe { (ts_str(player), ts_str(id)) };
+    TS_UI_OPEN.with(|m| {
+        m.borrow()
+            .get(&player)
+            .is_some_and(|v| v.iter().any(|s| s == &id))
+    })
 }
 
 // ───────────────────────────── the runtime ─────────────────────────────
@@ -1930,7 +3013,13 @@ impl Plugin for TsScriptingPlugin {
                     ts_forward_place_block,
                     ts_forward_break_block,
                     ts_forward_select_hotbar,
-                ),
+                    ts_forward_ui_action,
+                    ts_forward_keybind_action,
+                    ts_forward_creative_give,
+                    ts_forward_inventory_changed,
+                )
+                    .after(crate::events::dispatch_incoming)
+                    .after(crate::ui::dispatch_ui_packets),
             )
             .add_systems(
                 Update,
@@ -2015,6 +3104,48 @@ pub fn ts_tick_system(world: &mut World) {
     if let Some(blocks) = world.get_resource::<crate::blocks::ServerBlocks>() {
         REGISTRY_LEN.with(|l| l.set(blocks.0.len()));
     }
+    let block_names_json = world
+        .get_resource::<crate::blocks::ServerBlocks>()
+        .map(|b| serde_json::to_string(&b.0.creative_names()).unwrap_or_else(|_| "[]".to_owned()))
+        .unwrap_or_else(|| "[]".to_owned());
+    TS_BLOCK_NAMES_JSON.with(|v| *v.borrow_mut() = block_names_json);
+    let block_catalog = world
+        .get_resource::<crate::blocks::ServerBlocks>()
+        .map(|b| block_catalog_from_registry(&b.0))
+        .unwrap_or_default();
+    TS_BLOCK_CATALOG.with(|v| *v.borrow_mut() = block_catalog);
+    let mut inv_snapshots: HashMap<String, String> = HashMap::new();
+    let mut inv_data: HashMap<String, TsInvData> = HashMap::new();
+    let mut container_snapshots: HashMap<String, String> = HashMap::new();
+    {
+        let mut q = world.query::<(&crate::Player, &crate::Inventory)>();
+        let blocks = world.get_resource::<crate::blocks::ServerBlocks>();
+        for (player, inv) in q.iter(world) {
+            let b = blocks.map(|bb| &bb.0);
+            let pid = player.0.to_string();
+            let snap = inventory_snapshot_json(inv, b);
+            inv_snapshots.insert(pid.clone(), snap);
+            inv_data.insert(pid.clone(), inv_data_from_inventory(inv, b));
+            // Generic container view of the same authoritative inventory.
+            let main = container_snapshot_json("main", inv, b);
+            container_snapshots.insert(format!("{pid}\0main"), main.clone());
+            container_snapshots.insert(format!("{pid}\0inventory"), main.clone());
+            container_snapshots.insert(format!("{pid}\0player_inventory"), main);
+        }
+    }
+    TS_INV_SNAPSHOTS.with(|v| *v.borrow_mut() = inv_snapshots);
+    TS_INV_DATA.with(|v| *v.borrow_mut() = inv_data);
+    TS_CONTAINER_SNAPSHOTS.with(|v| *v.borrow_mut() = container_snapshots);
+    let mut ui_open: HashMap<String, Vec<String>> = HashMap::new();
+    if let (Some(ui), Some(player_map)) = (
+        world.get_resource::<crate::ui_state::UiStateStore>(),
+        world.get_resource::<crate::PlayerMap>(),
+    ) {
+        for pid in player_map.playerid_to_entity.keys() {
+            ui_open.insert(pid.to_string(), ui.open_screen_ids(*pid));
+        }
+    }
+    TS_UI_OPEN.with(|v| *v.borrow_mut() = ui_open);
 
     // Packed rows for `query_players`. The `Vec` lives in this system and is
     // never mutated during the tick, so the pointers registered against it stay
@@ -2145,6 +3276,7 @@ fn ts_drain_system(
     mut inventories: Query<&mut crate::Inventory>,
     mut hotbar_log: ResMut<crate::inventory_sync::HotbarSyncLog>,
     mut ui_state: ResMut<crate::ui_state::UiStateStore>,
+    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
     let outbox = runtime.outbox();
     let requests = outbox
@@ -2169,6 +3301,7 @@ fn ts_drain_system(
         &mut inventories,
         &mut hotbar_log,
         &mut ui_state,
+        &mut inv_changed,
     );
 }
 
@@ -2250,6 +3383,68 @@ pub fn ts_forward_select_hotbar(
                 HostArg::Str(ev.player_id.to_string()),
                 HostArg::I32(i32::from(ev.index)),
             ],
+        );
+    }
+}
+
+pub fn ts_forward_ui_action(
+    mut events: MessageReader<crate::ui::UiActionRequested>,
+    runtime: Res<TsRuntime>,
+) {
+    for ev in events.read() {
+        runtime.dispatch(
+            "ui_action",
+            &[
+                HostArg::Str(ev.player_id.to_string()),
+                HostArg::Str(ev.ui_id.clone()),
+                HostArg::Str(ev.element_id.clone()),
+                HostArg::Str(ev.action.clone()),
+                HostArg::Str(ev.data.clone().unwrap_or_default()),
+            ],
+        );
+    }
+}
+
+pub fn ts_forward_keybind_action(
+    mut events: MessageReader<crate::scripting::KeybindActionRequested>,
+    runtime: Res<TsRuntime>,
+) {
+    for ev in events.read() {
+        let pressed = matches!(ev.state, exsolis_common::KeybindState::Pressed);
+        runtime.dispatch(
+            "keybind_action",
+            &[
+                HostArg::Str(ev.player_id.to_string()),
+                HostArg::Str(ev.id.clone()),
+                HostArg::Bool(pressed),
+            ],
+        );
+    }
+}
+
+pub fn ts_forward_creative_give(
+    mut events: MessageReader<crate::events::CreativeGiveRequested>,
+    runtime: Res<TsRuntime>,
+) {
+    for ev in events.read() {
+        runtime.dispatch(
+            "creative_give",
+            &[
+                HostArg::Str(ev.player_id.to_string()),
+                HostArg::Str(ev.name.clone()),
+            ],
+        );
+    }
+}
+
+pub fn ts_forward_inventory_changed(
+    mut events: MessageReader<crate::inventory_sync::InventoryChanged>,
+    runtime: Res<TsRuntime>,
+) {
+    for ev in events.read() {
+        runtime.dispatch(
+            "inventory_changed",
+            &[HostArg::Str(ev.player_id.to_string())],
         );
     }
 }
@@ -3661,5 +4856,123 @@ mod showcase_orbit_test {
             let len = (fx * fx + fz * fz).sqrt();
             assert!(len > 0.99, "degenerate yaw {yaw}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ui_value_parse_tests {
+    use super::parse_ui_value;
+    use exsolis_common::{UiPatchOp, UiValue};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn parse_ui_value_accepts_current_external_tagged_json_shape() {
+        // This is the shape produced by serde for the current UiValue enum
+        // (externally tagged, bincode-compatible). TS mods send this JSON over
+        // host_ui_* APIs.
+        let v = parse_ui_value(r#"{"string":"hello"}"#);
+        assert_eq!(v, UiValue::from("hello"));
+
+        let v = parse_ui_value(r#"{"i64":42}"#);
+        assert_eq!(v, UiValue::from(42i64));
+
+        let v = parse_ui_value(r#"{"bool":true}"#);
+        assert_eq!(v, UiValue::Bool(true));
+
+        let v = parse_ui_value(r#""null""#);
+        assert_eq!(v, UiValue::Null);
+
+        let v = parse_ui_value(r#"{"array":[{"i64":1},{"string":"wood"}]}"#);
+        assert_eq!(
+            v,
+            UiValue::Array(vec![UiValue::from(1i64), UiValue::from("wood")])
+        );
+
+        let mut map = BTreeMap::new();
+        map.insert("title".to_string(), UiValue::from("Inventory"));
+        map.insert("selected".to_string(), UiValue::from(3i64));
+        let v = parse_ui_value(r#"{"map":{"selected":{"i64":3},"title":{"string":"Inventory"}}}"#);
+        assert_eq!(v, UiValue::Map(map));
+    }
+
+    #[test]
+    fn parse_ui_value_patch_ops_match_current_json_shape() {
+        let p: UiPatchOp =
+            serde_json::from_str(r#"{"set":{"path":"slots.0.count","value":{"i64":12}}}"#).unwrap();
+        assert_eq!(
+            p,
+            UiPatchOp::Set {
+                path: "slots.0.count".to_string(),
+                value: UiValue::from(12i64),
+            }
+        );
+
+        let p: UiPatchOp = serde_json::from_str(r#"{"remove":{"path":"held"}}"#).unwrap();
+        assert_eq!(
+            p,
+            UiPatchOp::Remove {
+                path: "held".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_ui_value_invalid_json_falls_back_to_null() {
+        // Failure path must be non-panicking; parse_ui_value logs a warning and
+        // returns Null so a bad mod payload doesn't crash the server.
+        assert_eq!(parse_ui_value("{not json"), UiValue::Null);
+        // Legacy adjacently-tagged shape is not the current contract.
+        assert_eq!(
+            parse_ui_value(r#"{"t":"string","v":"hello"}"#),
+            UiValue::Null
+        );
+    }
+}
+
+#[cfg(test)]
+mod ui_action_parse_tests {
+    use super::{parse_ui_action_arg, ui_action_is_right_str};
+
+    #[test]
+    fn parses_real_inventory_click_payloads() {
+        // Real client format: [modifiers..., mouse-button..., custom_data]
+        assert_eq!(parse_ui_action_arg("left 3"), "3");
+        assert!(!ui_action_is_right_str("left 3"));
+
+        assert_eq!(parse_ui_action_arg("right 3"), "3");
+        assert!(ui_action_is_right_str("right 3"));
+
+        assert_eq!(parse_ui_action_arg("shift left 3"), "3");
+        assert!(!ui_action_is_right_str("shift left 3"));
+
+        assert_eq!(parse_ui_action_arg("ctrl shift right 12"), "12");
+        assert!(ui_action_is_right_str("ctrl shift right 12"));
+
+        // Legacy bare index still accepted.
+        assert_eq!(parse_ui_action_arg("12"), "12");
+        assert!(!ui_action_is_right_str("12"));
+    }
+
+    #[test]
+    fn parses_real_creative_click_payloads() {
+        assert_eq!(parse_ui_action_arg("left exsolis:stone"), "exsolis:stone");
+        assert!(!ui_action_is_right_str("left exsolis:stone"));
+
+        assert_eq!(parse_ui_action_arg("right exsolis:stone"), "exsolis:stone");
+        assert!(ui_action_is_right_str("right exsolis:stone"));
+
+        assert_eq!(
+            parse_ui_action_arg("shift left exsolis:stone"),
+            "exsolis:stone"
+        );
+        assert!(!ui_action_is_right_str("shift left exsolis:stone"));
+    }
+
+    #[test]
+    fn empty_or_button_only_payload_has_no_arg() {
+        assert_eq!(parse_ui_action_arg(""), "");
+        assert_eq!(parse_ui_action_arg("left"), "");
+        assert_eq!(parse_ui_action_arg("right"), "");
+        assert!(ui_action_is_right_str("right"));
     }
 }

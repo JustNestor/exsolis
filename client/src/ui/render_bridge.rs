@@ -68,7 +68,7 @@ use crate::texture::sampled_image_index;
 use crate::vulkan_prelude::VulkanContext;
 
 use super::img_assets;
-use super::spawn::{UiElement, UiImageSrc, UiRoot, UiScrollbarRail, UiVirtualList};
+use super::spawn::{UiElement, UiImageSrc, UiRoot};
 
 fn wgpu_to_vulkano_format(format: TextureFormat) -> Option<Format> {
     match format {
@@ -505,8 +505,7 @@ fn extract_ui(
     registry: Res<GlyphAtlasRegistry>,
     images: Res<UiImageRegistry>,
     mut draw_list: ResMut<UiDrawList>,
-    roots: Query<Entity, With<UiRoot>>,
-    rails: Query<(), With<UiScrollbarRail>>,
+    roots: Query<(Entity, &bevy_camera::visibility::Visibility), With<UiRoot>>,
     nodes: Query<(
         &ComputedNode,
         &UiGlobalTransform,
@@ -518,7 +517,6 @@ fn extract_ui(
         Option<&bevy_text::TextColor>,
         Option<&Children>,
         Option<&UiImageSrc>,
-        Option<&UiVirtualList>,
     )>,
 ) {
     let Some(vk) = vk else {
@@ -527,11 +525,14 @@ fn extract_ui(
     let to_linear = swapchain_is_srgb(&vk);
 
     let mut instances = Vec::new();
-    for root in &roots {
+    for (root, visibility) in &roots {
+        // Cached (closed) screens stay alive but must not be drawn.
+        if *visibility == bevy_camera::visibility::Visibility::Hidden {
+            continue;
+        }
         walk(
             root,
             &nodes,
-            &rails,
             &registry,
             &images,
             to_linear,
@@ -588,9 +589,7 @@ fn walk(
         Option<&bevy_text::TextColor>,
         Option<&Children>,
         Option<&UiImageSrc>,
-        Option<&UiVirtualList>,
     )>,
-    rails: &Query<(), With<UiScrollbarRail>>,
     registry: &GlyphAtlasRegistry,
     images: &UiImageRegistry,
     to_linear: bool,
@@ -607,7 +606,6 @@ fn walk(
         text_color,
         children,
         image,
-        virtual_list,
     )) = nodes.get(entity)
     else {
         return;
@@ -724,29 +722,11 @@ fn walk(
         }
     }
 
+    // Virtual lists only materialize their window, and clipping culls the
+    // rest, so every child is walked (indices here are NOT global row indices).
     if let Some(children) = children {
-        if let Some(virt) = virtual_list {
-            if virt.item_count > 0 && virt.visible_end > virt.visible_start {
-                let mut item_idx = 0;
-                for &child in children {
-                    if rails.contains(child) {
-                        walk(child, nodes, rails, registry, images, to_linear, out);
-                    } else {
-                        if item_idx >= virt.visible_start && item_idx < virt.visible_end {
-                            walk(child, nodes, rails, registry, images, to_linear, out);
-                        }
-                        item_idx += 1;
-                    }
-                }
-            } else {
-                for &child in children {
-                    walk(child, nodes, rails, registry, images, to_linear, out);
-                }
-            }
-        } else {
-            for &child in children {
-                walk(child, nodes, rails, registry, images, to_linear, out);
-            }
+        for &child in children {
+            walk(child, nodes, registry, images, to_linear, out);
         }
     }
 }
@@ -776,7 +756,6 @@ impl Plugin for UiRenderBridgePlugin {
                 (
                     sync_glyph_atlases, //.run_if(resource_exists::<Assets<Image>>),
                     sync_ui_images,
-                    super::spawn::update_virtual_lists,
                     extract_ui,
                     // force_ui_geometry,
                     // debug_ui_layout,

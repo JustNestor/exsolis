@@ -24,12 +24,12 @@ export function on_tick(): void {
   if (n <= 0) {
     return;
   }
-  log(n as f64);
+  //log(n as f64);
 }
 
 export function on_player_join(id: string): void {
   // `id` is the decimal player id, same rule as the Lua bridge.
-  log(1.0);
+  // log(1.0);
 }
 
 export function on_place_block(
@@ -42,5 +42,5 @@ export function on_place_block(
   // Demo note: this used to mirror the placement one block higher to show
   // the world changing. That demo now lives in git history — placement must
   // not surprise the player with extra blocks.
-  log(y as f64);
+ // log(y as f64);
 }

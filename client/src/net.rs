@@ -114,8 +114,11 @@ fn drain_incoming(mut client: ResMut<RenetClient>, mut incoming: MessageWriter<I
                     }
                     incoming.write(IncomingPacket(msg));
                 }
-                Err(_) => {
-                    warn!("bad packet from server, dropping");
+                Err(e) => {
+                    warn!(
+                        "bad packet from server, dropping: {e} ({} bytes)",
+                        bytes.len()
+                    );
                 }
             }
         }

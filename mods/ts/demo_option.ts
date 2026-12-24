@@ -23,9 +23,10 @@ export function on_tick(): void {
   let missing: Option<i64> = none();
   if (missing.isSome()) {
     // Never taken for a `none` value.
-    log(missing.unwrap() as f64);
+    // log(missing.unwrap() as f64);
   }
 }
 
 /// 0 = make no claims about the world; the demo only mutates compile-time.
-export function on_player_join(id: string): void { log(1.0); }
+export function on_player_join(id: string): void {// log(1.0);
+  }

@@ -12,7 +12,8 @@
 //
 // Reserved: action `client:close` closes the screen locally.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Instant;
 
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
@@ -20,9 +21,9 @@ use bevy_input::{ButtonInput, keyboard::KeyCode, mouse::MouseButton};
 use bevy_log::{info, warn};
 use bevy_ui::Interaction;
 use bevy_window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use exsolis_common::{ServerMessage, UI_MAX_ID_LEN, UI_MAX_OPEN};
+use exsolis_common::{ClientMessage, ServerMessage, UI_MAX_ID_LEN, UI_MAX_OPEN};
 
-use crate::net::{GameplaySet, IncomingPacket, NetConnected};
+use crate::net::{GameplaySet, IncomingPacket, NetConnected, OutgoingPacket};
 
 pub const LOOPBACK_UI_PREFIX: &str = "clientui:";
 
@@ -42,6 +43,15 @@ pub mod runtime;
 
 pub use spawn::UiRoot;
 
+const UI_CACHE_MAX: usize = 4;
+
+#[derive(Clone, Debug)]
+struct CachedScreen {
+    root: Entity,
+    runtime: runtime::ScreenRuntime,
+    xml: String,
+}
+
 /// Tracks which named screens are mounted.
 #[derive(Resource, Default)]
 pub struct UiManager {
@@ -53,6 +63,11 @@ pub struct UiManager {
     scroll_memory: HashMap<String, bevy_math::Vec2>,
     /// Per-screen reactive runtime (template + state + evaluated tree).
     runtimes: HashMap<String, runtime::ScreenRuntime>,
+    /// Original template XML for active screens (used for cache validation).
+    mounted_xml: HashMap<String, String>,
+    /// Hidden but kept-alive screens for fast reopen (LRU, bounded).
+    cached: HashMap<String, CachedScreen>,
+    cache_order: VecDeque<String>,
 }
 
 impl UiManager {
@@ -93,9 +108,110 @@ impl UiManager {
         any
     }
 
+    fn is_cacheable_template(template: &parse::WidgetDef) -> bool {
+        template
+            .attrs
+            .get("cache")
+            .is_some_and(|v| v == "true" || v == "lru")
+    }
+
+    fn touch_cache_order(&mut self, ui_id: &str) {
+        if let Some(pos) = self.cache_order.iter().position(|id| id == ui_id) {
+            self.cache_order.remove(pos);
+        }
+        self.cache_order.push_back(ui_id.to_owned());
+    }
+
+    fn remove_cache_entry(&mut self, ui_id: &str) -> Option<CachedScreen> {
+        if let Some(pos) = self.cache_order.iter().position(|id| id == ui_id) {
+            self.cache_order.remove(pos);
+        }
+        self.cached.remove(ui_id)
+    }
+
+    fn evict_cache_entry(&mut self, commands: &mut Commands, ui_id: &str) {
+        if let Some(entry) = self.remove_cache_entry(ui_id) {
+            commands.entity(entry.root).despawn();
+        }
+    }
+
+    fn evict_cache_if_needed(&mut self, commands: &mut Commands) {
+        while self.cached.len() > UI_CACHE_MAX {
+            let Some(oldest) = self.cache_order.pop_front() else {
+                break;
+            };
+            if let Some(entry) = self.cached.remove(&oldest) {
+                info!(target: "ui.perf", screen = %oldest, "ui cache evicted (lru)");
+                commands.entity(entry.root).despawn();
+            }
+        }
+    }
+
+    /// Drops all cached hidden screens. Used for disconnect/invalidation.
+    pub fn clear_cache(&mut self, commands: &mut Commands) {
+        let ids: Vec<String> = self.cache_order.drain(..).collect();
+        for id in ids {
+            if let Some(entry) = self.cached.remove(&id) {
+                commands.entity(entry.root).despawn();
+            }
+        }
+        self.cached.clear();
+        self.cache_order.clear();
+    }
+
+    fn despawn_active(&mut self, commands: &mut Commands, ui_id: &str) {
+        self.modal.remove(ui_id);
+        self.runtimes.remove(ui_id);
+        self.mounted_xml.remove(ui_id);
+        if let Some(root) = self.roots.remove(ui_id) {
+            commands.entity(root).despawn();
+        }
+    }
+
     /// Legacy compat for local/dev tools.
     pub fn show(&mut self, commands: &mut Commands, ui_id: &str, xml: &str) {
         self.mount(commands, ui_id, xml, exsolis_common::UiValue::object());
+    }
+
+    pub fn cached_xml(&self, ui_id: &str) -> Option<&str> {
+        self.cached.get(ui_id).map(|c| c.xml.as_str())
+    }
+
+    fn take_cached_for_restore(
+        &mut self,
+        commands: &mut Commands,
+        ui_id: &str,
+    ) -> Option<CachedScreen> {
+        let cached = self.remove_cache_entry(ui_id)?;
+        // If an active screen somehow exists, replace it without caching.
+        self.despawn_active(commands, ui_id);
+        commands
+            .entity(cached.root)
+            .insert(bevy_camera::visibility::Visibility::Inherited);
+        Some(cached)
+    }
+
+    fn activate_restored(
+        &mut self,
+        ui_id: &str,
+        xml: &str,
+        mut cached: CachedScreen,
+        eval_root: parse::WidgetDef,
+    ) {
+        cached.runtime.eval_root = Some(eval_root);
+        cached.runtime.root_entity = Some(cached.root);
+        let modal = cached
+            .runtime
+            .template
+            .attrs
+            .get("modal")
+            .is_some_and(|v| v == "true");
+        self.roots.insert(ui_id.to_owned(), cached.root);
+        if modal {
+            self.modal.insert(ui_id.to_owned());
+        }
+        self.mounted_xml.insert(ui_id.to_owned(), xml.to_owned());
+        self.runtimes.insert(ui_id.to_owned(), cached.runtime);
     }
 
     /// Mount a reactive SDUI screen (template + initial state).
@@ -114,6 +230,30 @@ impl UiManager {
             warn!("ui: too many open screens, ignoring `{ui_id}`");
             return;
         }
+        // XML changed or no cache: drop stale cache, then do full mount.
+        if self.cached.contains_key(ui_id) && self.cached_xml(ui_id) != Some(xml) {
+            self.evict_cache_entry(commands, ui_id);
+        }
+        // Cache-hit restore is handled by handle_ui_packets (needs query access for reconcile).
+        // If a cache remains here with matching XML, drop it and do a safe fresh mount.
+        if self.cached.contains_key(ui_id) {
+            self.evict_cache_entry(commands, ui_id);
+        }
+        self.mount_fresh_with_state(commands, ui_id, xml, state);
+    }
+
+    fn mount_fresh_with_state(
+        &mut self,
+        commands: &mut Commands,
+        ui_id: &str,
+        xml: &str,
+        state: exsolis_common::UiValue,
+    ) {
+        let total_started = Instant::now();
+        let xml_bytes = xml.len();
+        let (state_nodes, state_arrays, state_maps) = runtime::ui_value_stats(&state);
+
+        let parse_started = Instant::now();
         let parsed = match parse::parse_ui(xml) {
             Ok(p) => p,
             Err(e) => {
@@ -121,8 +261,10 @@ impl UiManager {
                 return;
             }
         };
+        let parse_ms = parse_started.elapsed().as_secs_f64() * 1000.0;
 
         let mut rt = runtime::ScreenRuntime::new(parsed.root.clone(), state);
+        let eval_started = Instant::now();
         let eval_root = match rt.evaluate() {
             Ok(r) => r,
             Err(e) => {
@@ -130,21 +272,40 @@ impl UiManager {
                 return;
             }
         };
+        let eval_ms = eval_started.elapsed().as_secs_f64() * 1000.0;
+        let eval_nodes = runtime::count_widget_nodes(&eval_root);
 
-        self.hide(commands, ui_id);
+        self.despawn_active(commands, ui_id);
         let eval_parsed = parse::ParsedUi {
             root: eval_root.clone(),
             warnings: Vec::new(),
         };
+        let spawn_started = Instant::now();
         let root = spawn::spawn_ui(commands, ui_id, &eval_parsed);
+        let spawn_ms = spawn_started.elapsed().as_secs_f64() * 1000.0;
         rt.eval_root = Some(eval_root);
         rt.root_entity = Some(root);
         self.roots.insert(ui_id.to_owned(), root);
+        self.mounted_xml.insert(ui_id.to_owned(), xml.to_owned());
         self.runtimes.insert(ui_id.to_owned(), rt);
         if parsed.root.attrs.get("modal").is_some_and(|v| v == "true") {
             self.modal.insert(ui_id.to_owned());
         }
-        info!("ui `{ui_id}` mounted");
+        info!(
+            target: "ui.perf",
+            screen = %ui_id,
+            xml_bytes,
+            state_nodes,
+            state_arrays,
+            state_maps,
+            parse_ms,
+            eval_ms,
+            spawn_ms,
+            total_ms = total_started.elapsed().as_secs_f64() * 1000.0,
+            eval_nodes,
+            cache_hit = false,
+            "ui mounted"
+        );
     }
 
     pub fn hide_remote(&mut self, commands: &mut Commands) {
@@ -154,25 +315,57 @@ impl UiManager {
             .filter(|id| !id.starts_with(LOOPBACK_UI_PREFIX))
             .cloned()
             .collect();
-        for id in ids {
-            self.hide(commands, &id);
+        for id in &ids {
+            // Disconnect/remote hide invalidates cache to avoid stale state leaks.
+            self.evict_cache_entry(commands, id);
+            self.despawn_active(commands, id);
+        }
+        let cached_ids: Vec<String> = self
+            .cache_order
+            .iter()
+            .filter(|id| !id.starts_with(LOOPBACK_UI_PREFIX))
+            .cloned()
+            .collect();
+        for id in cached_ids {
+            self.evict_cache_entry(commands, &id);
         }
     }
 
     pub fn hide(&mut self, commands: &mut Commands, ui_id: &str) {
-        self.modal.remove(ui_id);
-        self.runtimes.remove(ui_id);
-        if let Some(root) = self.roots.remove(ui_id) {
-            commands.entity(root).despawn();
+        // Cache-eligible screens are hidden (kept alive) for fast reopen.
+        if let Some(root) = self.roots.get(ui_id).copied() {
+            let runtime = self.runtimes.get(ui_id);
+            let cacheable = runtime.is_some_and(|rt| Self::is_cacheable_template(&rt.template));
+            if cacheable {
+                if let Some(runtime) = self.runtimes.remove(ui_id) {
+                    let xml = self.mounted_xml.remove(ui_id).unwrap_or_default();
+                    self.modal.remove(ui_id);
+                    self.roots.remove(ui_id);
+                    commands
+                        .entity(root)
+                        .insert(bevy_camera::visibility::Visibility::Hidden);
+                    // Drop stale copy if any, then insert as MRU.
+                    self.remove_cache_entry(ui_id);
+                    self.cached
+                        .insert(ui_id.to_owned(), CachedScreen { root, runtime, xml });
+                    self.touch_cache_order(ui_id);
+                    self.evict_cache_if_needed(commands);
+                    info!(target: "ui.perf", screen = %ui_id, "ui hidden (cached)");
+                    return;
+                }
+            }
         }
+        self.despawn_active(commands, ui_id);
+        // A non-cacheable hide also invalidates any stale cached copy.
+        self.evict_cache_entry(commands, ui_id);
     }
 
     pub fn hide_all(&mut self, commands: &mut Commands) {
-        self.modal.clear();
-        self.runtimes.clear();
-        for (_, root) in self.roots.drain() {
-            commands.entity(root).despawn();
+        let ids: Vec<String> = self.roots.keys().cloned().collect();
+        for id in ids {
+            self.despawn_active(commands, &id);
         }
+        self.clear_cache(commands);
     }
 }
 
@@ -211,6 +404,7 @@ fn escape_and_cursor(
     mut commands: Commands,
     mut out: MessageWriter<IncomingPacket>,
     mut had_modal: Local<bool>,
+    mut net_out: MessageWriter<OutgoingPacket>,
 ) {
     let Ok(mut cursor) = windows.single_mut() else {
         return;
@@ -221,6 +415,18 @@ fn escape_and_cursor(
         if ui.has_client_modal() {
             client_ui::mount_main_menu(&mut out);
         } else if ui.has_remote_modal() {
+            for id in ui
+                .modal
+                .iter()
+                .filter(|id| !id.starts_with(LOOPBACK_UI_PREFIX))
+            {
+                net_out.write(OutgoingPacket::reliable(ClientMessage::UiAction {
+                    ui_id: id.clone(),
+                    element_id: String::new(),
+                    action: "ui:closed".to_owned(),
+                    data: None,
+                }));
+            }
             ui.close_remote_modals(&mut commands);
             release(&mut cursor);
             closed_by_esc = true;
@@ -262,9 +468,14 @@ impl Plugin for UiPlugin {
                         .before(handle_ui_packets),
                     hide_on_disconnect,
                     arrow_key_scroll,
-                    remember_scroll,
+                    remember_scroll.after(restore_scroll),
                     restore_scroll,
                     events::update_hover_styles,
+                    spawn::update_virtual_lists,
+                    handle_virtual_scroll_range_changes.after(spawn::update_virtual_lists),
+                    spawn::sync_virtual_list_windows
+                        .after(spawn::update_virtual_lists)
+                        .after(handle_virtual_scroll_range_changes),
                     spawn::update_scrollbar_thumbs,
                     spawn::update_cursor_widgets,
                 ),
@@ -606,6 +817,7 @@ fn realize_node(
     hover_styles: &Query<&spawn::UiHoverStyle>,
     draggables: &Query<&drag::Draggable>,
     droppables: &Query<&drag::Droppable>,
+    virtual_lists: &Query<&spawn::UiVirtualList>,
     children_q: &Query<&bevy_ecs::hierarchy::Children>,
 ) -> Entity {
     let key = def.runtime_key.clone().unwrap_or_default();
@@ -614,6 +826,8 @@ fn realize_node(
             if old_def.kind == def.kind {
                 let mut warnings = Vec::new();
                 let resolved = style::resolve(def.kind, &def.attrs, &mut warnings);
+                let mut old_warnings = Vec::new();
+                let old_resolved = style::resolve(old_def.kind, &old_def.attrs, &mut old_warnings);
                 let wants_click = def.on_click.is_some() || def.on_secondary_click.is_some();
                 let wants_enter = def.on_pointer_enter.is_some();
                 let wants_leave = def.on_pointer_leave.is_some();
@@ -629,10 +843,40 @@ fn realize_node(
                     || wants_leave != has_leave
                     || wants_draggable != has_draggable
                     || wants_droppable != has_droppable;
+                let scroll_shape_changed = (resolved.node.overflow.x
+                    == bevy_ui::OverflowAxis::Scroll)
+                    != (old_resolved.node.overflow.x == bevy_ui::OverflowAxis::Scroll)
+                    || (resolved.node.overflow.y == bevy_ui::OverflowAxis::Scroll)
+                        != (old_resolved.node.overflow.y == bevy_ui::OverflowAxis::Scroll)
+                    || resolved.scrollbar != old_resolved.scrollbar
+                    || resolved.scrollbar_color != old_resolved.scrollbar_color
+                    || resolved.scrollbar_track != old_resolved.scrollbar_track
+                    || resolved.virtual_enabled != old_resolved.virtual_enabled
+                    || resolved.virtual_item_height != old_resolved.virtual_item_height
+                    || resolved.virtual_overscan != old_resolved.virtual_overscan
+                    || resolved.background_image != old_resolved.background_image;
 
-                if !interaction_shape_changed {
+                if !interaction_shape_changed && !scroll_shape_changed {
                     used.insert(entity);
                     update_entity_visuals(entity, def, texts, images, bgs, borders, nodes_q);
+                    // Apply resolved layout/style on reused nodes (zj1) while preserving
+                    // scroll position component.
+                    commands.entity(entity).insert(resolved.node.clone());
+                    if let Some(z) = resolved.z_index {
+                        commands.entity(entity).insert(bevy_ui::ZIndex(z));
+                    } else {
+                        commands.entity(entity).remove::<bevy_ui::ZIndex>();
+                    }
+                    if let Some(c) = resolved.bg {
+                        commands.entity(entity).insert(bevy_ui::BackgroundColor(c));
+                    } else {
+                        commands.entity(entity).remove::<bevy_ui::BackgroundColor>();
+                    }
+                    if let Some(c) = resolved.border_color {
+                        commands.entity(entity).insert(bevy_ui::BorderColor::all(c));
+                    } else {
+                        commands.entity(entity).remove::<bevy_ui::BorderColor>();
+                    }
                     refresh_entity_components(
                         commands,
                         entity,
@@ -646,6 +890,83 @@ fn realize_node(
                         has_draggable,
                         has_droppable,
                     );
+
+                    let is_scroll_area = resolved.node.overflow.x == bevy_ui::OverflowAxis::Scroll
+                        || resolved.node.overflow.y == bevy_ui::OverflowAxis::Scroll;
+                    let virtual_item_height_px = resolved.virtual_item_height.unwrap_or(0.0);
+                    let virtualize = is_scroll_area
+                        && resolved.virtual_enabled
+                        && virtual_item_height_px > 0.0
+                        && resolved.node.overflow.y == bevy_ui::OverflowAxis::Scroll;
+
+                    if virtualize {
+                        let new_window_defs: Vec<parse::WidgetDef> = def
+                            .children
+                            .iter()
+                            .filter(|child| child.kind != parse::WidgetKind::Cursor)
+                            .cloned()
+                            .collect();
+                        let old_window_defs: Vec<&parse::WidgetDef> = old_def
+                            .children
+                            .iter()
+                            .filter(|child| child.kind != parse::WidgetKind::Cursor)
+                            .collect();
+                        let (total, window_start, window_end) = if let Some(meta) = &def.virtual_window {
+                            (meta.total_count, meta.window_start, meta.window_end)
+                        } else {
+                            // Fallback: treat defs as full list.
+                            let t = new_window_defs.len();
+                            (t, 0, t)
+                        };
+                        let old_meta = old_def.virtual_window.as_ref();
+                        let content_unchanged = old_meta
+                            .is_some_and(|m| {
+                                m.total_count == total
+                                    && m.window_start == window_start
+                                    && m.window_end == window_end
+                            })
+                            && old_window_defs.len() == new_window_defs.len()
+                            && old_window_defs
+                                .iter()
+                                .zip(new_window_defs.iter())
+                                .all(|(a, b)| *a == b);
+
+                        let (visible_start, visible_end, viewport_items) =
+                            virtual_lists.get(entity).map_or((0, 0, 0), |v| {
+                                (v.visible_start, v.visible_end, v.viewport_items)
+                            });
+                        let new_virtual_list = spawn::UiVirtualList {
+                            item_count: total,
+                            item_height: virtual_item_height_px,
+                            overscan: resolved.virtual_overscan.unwrap_or(2),
+                            viewport_items,
+                            visible_start,
+                            visible_end,
+                        };
+                        if virtual_lists
+                            .get(entity)
+                            .map(|v| *v != new_virtual_list)
+                            .unwrap_or(true)
+                        {
+                            commands.entity(entity).insert(new_virtual_list);
+                        }
+                        if !content_unchanged {
+                            let generation = spawn::virtual_defs_generation(&new_window_defs);
+                            commands.entity(entity).insert(spawn::UiVirtualChildren {
+                                ui_id: ui_id.to_owned(),
+                                defs: new_window_defs,
+                                total_count: total,
+                                window_start,
+                                window_end,
+                                inherited_color: inherited.color,
+                                inherited_font_size: inherited.font_size,
+                                generation,
+                            });
+                        }
+                        // Keep existing windowed children/spacers/scrollbars; sync system updates window.
+                        collect_subtree(entity, children_q, used);
+                        return entity;
+                    }
 
                     // Reconcile normal (non-cursor) children by runtime_key.
                     let mut desired: Vec<Entity> = Vec::new();
@@ -674,9 +995,15 @@ fn realize_node(
                             hover_styles,
                             draggables,
                             droppables,
+                            virtual_lists,
                             children_q,
                         );
                         desired.push(child_e);
+                    }
+                    // Scrollbar rails have no UiElement and are not part of the XML
+                    // tree: keep them, or they become orphaned root nodes.
+                    if let Ok(kids) = children_q.get(entity) {
+                        desired.extend(kids.iter().filter(|c| elements.get(*c).is_err()));
                     }
                     commands.entity(entity).replace_children(&desired);
                     return entity;
@@ -716,7 +1043,9 @@ fn remount_screen(
 ) {
     let old_modal =
         ui.modal.contains(ui_id) || new_eval.attrs.get("modal").is_some_and(|v| v == "true");
-    ui.hide(commands, ui_id);
+    // Remount replaces the live tree; do not cache the broken/old instance.
+    ui.despawn_active(commands, ui_id);
+    ui.evict_cache_entry(commands, ui_id);
     let parsed = parse::ParsedUi {
         root: new_eval.clone(),
         warnings: Vec::new(),
@@ -729,6 +1058,12 @@ fn remount_screen(
     if old_modal {
         ui.modal.insert(ui_id.to_owned());
     }
+}
+
+#[derive(bevy_ecs::system::SystemParam)]
+struct DragQueries<'w, 's> {
+    draggables: Query<'w, 's, &'static drag::Draggable>,
+    droppables: Query<'w, 's, &'static drag::Droppable>,
 }
 
 fn handle_ui_packets(
@@ -749,16 +1084,204 @@ fn handle_ui_packets(
     enter_actions: Query<&spawn::UiPointerEnterAction>,
     leave_actions: Query<&spawn::UiPointerLeaveAction>,
     hover_styles: Query<&spawn::UiHoverStyle>,
-    draggables: Query<&drag::Draggable>,
-    droppables: Query<&drag::Droppable>,
+    drag_q: DragQueries,
+    virtual_lists: Query<&spawn::UiVirtualList>,
     children_q: Query<&bevy_ecs::hierarchy::Children>,
 ) {
     for IncomingPacket(msg) in incoming.read() {
         match msg {
             ServerMessage::UiMount { id, xml, state } => {
-                ui.mount(&mut commands, id, xml, state.clone());
+                let _span = tracing::info_span!("ui.packet.mount", screen = %id).entered();
+                let total_started = Instant::now();
+                let xml_bytes = xml.len();
+                let (state_nodes, state_arrays, state_maps) = runtime::ui_value_stats(state);
+
+                if ui.cached_xml(id) == Some(xml.as_str()) {
+                    if !ui.roots.contains_key(id) && ui.roots.len() >= UI_MAX_OPEN {
+                        warn!("ui: too many open screens, ignoring cached reopen `{id}`");
+                        continue;
+                    }
+                    if let Some(mut cached) = ui.take_cached_for_restore(&mut commands, id) {
+                        if cached.runtime.state == *state {
+                            if let Some(old_eval) = cached.runtime.eval_root.clone() {
+                                ui.activate_restored(id, xml, cached, old_eval);
+                                info!(target: "ui.perf", screen = %id, xml_bytes, state_nodes, state_arrays, state_maps, eval_ms = 0.0, reconcile_ms = 0.0, total_ms = total_started.elapsed().as_secs_f64() * 1000.0, eval_nodes = 0, cache_hit = true, "ui mounted (cache hit, state unchanged)");
+                                continue;
+                            }
+                        }
+                        cached.runtime.state = state.clone();
+                        let eval_started = Instant::now();
+                        let new_eval = match cached.runtime.evaluate() {
+                            Ok(r) => r,
+                            Err(e) => {
+                                warn!("ui `{id}` cached reopen eval failed: {e}; remounting fresh");
+                                commands.entity(cached.root).despawn();
+                                ui.mount_fresh_with_state(
+                                    &mut commands,
+                                    id,
+                                    xml,
+                                    cached.runtime.state,
+                                );
+                                continue;
+                            }
+                        };
+                        let eval_ms = eval_started.elapsed().as_secs_f64() * 1000.0;
+                        let eval_nodes = runtime::count_widget_nodes(&new_eval);
+                        let old_eval = cached.runtime.eval_root.clone();
+                        let wrapper = cached.root;
+
+                        if let Some(old_eval) = old_eval {
+                            if old_eval == new_eval {
+                                ui.activate_restored(id, xml, cached, new_eval);
+                                info!(target: "ui.perf", screen = %id, xml_bytes, state_nodes, state_arrays, state_maps, eval_ms, reconcile_ms = 0.0, total_ms = total_started.elapsed().as_secs_f64() * 1000.0, eval_nodes, cache_hit = true, "ui mounted (cache hit, no-op)");
+                                continue;
+                            }
+
+                            let reconcile_started = Instant::now();
+                            let mut existing: HashMap<String, Entity> = HashMap::new();
+                            collect_entities_by_key(
+                                wrapper,
+                                id,
+                                &elements,
+                                &children_q,
+                                &mut existing,
+                            );
+                            let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::new();
+                            flatten_defs_by_runtime_key(&old_eval, &mut old_defs);
+                            let mut used: HashSet<Entity> = HashSet::new();
+                            let content_key = old_eval.runtime_key.clone().unwrap_or_default();
+                            let content_entity = existing.get(&content_key).copied();
+
+                            if let Some(content_entity) = content_entity {
+                                let new_content_entity = realize_node(
+                                    &mut commands,
+                                    id,
+                                    &new_eval,
+                                    spawn::Inherited {
+                                        color: bevy_color::Color::srgb(1.0, 1.0, 1.0),
+                                        font_size: 16.0,
+                                    },
+                                    &existing,
+                                    &old_defs,
+                                    &mut used,
+                                    &mut texts,
+                                    &mut images,
+                                    &mut bgs,
+                                    &mut borders,
+                                    &mut nodes,
+                                    &elements,
+                                    &click_actions,
+                                    &enter_actions,
+                                    &leave_actions,
+                                    &hover_styles,
+                                    &drag_q.draggables,
+                                    &drag_q.droppables,
+                                    &virtual_lists,
+                                    &children_q,
+                                );
+                                let mut despawned: HashSet<Entity> = HashSet::new();
+                                if new_content_entity != content_entity {
+                                    collect_subtree(content_entity, &children_q, &mut despawned);
+                                    commands.entity(content_entity).despawn();
+                                    commands
+                                        .entity(wrapper)
+                                        .insert_children(0, &[new_content_entity]);
+                                }
+                                used.insert(new_content_entity);
+
+                                if let Ok(wrapper_children) = children_q.get(wrapper) {
+                                    for child in wrapper_children.iter() {
+                                        if child == new_content_entity || despawned.contains(&child)
+                                        {
+                                            continue;
+                                        }
+                                        collect_subtree(child, &children_q, &mut despawned);
+                                        commands.entity(child).despawn();
+                                    }
+                                }
+
+                                let mut cursor_overlays: Vec<Entity> = Vec::new();
+                                for (i, child_def) in new_eval.children.iter().enumerate() {
+                                    if child_def.kind == parse::WidgetKind::Cursor {
+                                        let mut warnings = Vec::new();
+                                        let mut ov = Vec::new();
+                                        let e = spawn::spawn_widget(
+                                            &mut commands,
+                                            id,
+                                            child_def,
+                                            child_def
+                                                .runtime_key
+                                                .as_deref()
+                                                .unwrap_or(&format!("#cursor{i}")),
+                                            spawn::Inherited {
+                                                color: bevy_color::Color::srgb(1.0, 1.0, 1.0),
+                                                font_size: 16.0,
+                                            },
+                                            &mut warnings,
+                                            &mut ov,
+                                            true,
+                                        );
+                                        cursor_overlays.push(e);
+                                        cursor_overlays.extend(ov);
+                                    }
+                                }
+                                if !cursor_overlays.is_empty() {
+                                    commands.entity(wrapper).add_children(&cursor_overlays);
+                                }
+
+                                for (k, e) in &existing {
+                                    if *e == wrapper || used.contains(e) || despawned.contains(e) {
+                                        continue;
+                                    }
+                                    if old_defs.contains_key(k) {
+                                        collect_subtree(*e, &children_q, &mut despawned);
+                                        commands.entity(*e).despawn();
+                                    }
+                                }
+
+                                ui.activate_restored(id, xml, cached, new_eval);
+                                info!(
+                                    target: "ui.perf",
+                                    screen = %id,
+                                    xml_bytes,
+                                    state_nodes,
+                                    state_arrays,
+                                    state_maps,
+                                    eval_ms,
+                                    reconcile_ms = reconcile_started.elapsed().as_secs_f64() * 1000.0,
+                                    total_ms = total_started.elapsed().as_secs_f64() * 1000.0,
+                                    eval_nodes,
+                                    cache_hit = true,
+                                    "ui mounted (cache hit)"
+                                );
+                                continue;
+                            }
+
+                            warn!(
+                                "ui `{id}`: cache restore could not locate content root, remounting fresh"
+                            );
+                            commands.entity(wrapper).despawn();
+                            ui.mount_fresh_with_state(&mut commands, id, xml, cached.runtime.state);
+                            continue;
+                        }
+
+                        // No previous eval root; safest is fresh mount.
+                        commands.entity(wrapper).despawn();
+                        ui.mount_fresh_with_state(&mut commands, id, xml, cached.runtime.state);
+                        continue;
+                    }
+                }
+
+                // Cache miss or template changed: invalidate stale cache then fresh mount.
+                if ui.cached_xml(id).is_some() {
+                    ui.evict_cache_entry(&mut commands, id);
+                }
+                ui.mount_fresh_with_state(&mut commands, id, xml, state.clone());
             }
             ServerMessage::UiPatch { id, patches } => {
+                let _span = tracing::debug_span!("ui.packet.patch", screen = %id).entered();
+                let started = Instant::now();
+                let patch_count = patches.len();
                 let Some(mut rt) = ui.runtimes.remove(id) else {
                     warn!("ui `{id}`: patch for unknown screen");
                     continue;
@@ -771,30 +1294,63 @@ fn handle_ui_packets(
                         continue;
                     }
                 };
+                let apply_started = Instant::now();
                 for p in patches {
                     runtime::apply_patch(&mut rt.state, p);
                 }
+                let apply_ms = apply_started.elapsed().as_secs_f64() * 1000.0;
+                let eval_started = Instant::now();
                 let new_eval = match rt.evaluate() {
                     Ok(r) => r,
                     Err(e) => {
                         warn!("ui `{id}` patch eval failed: {e}; hiding");
-                        ui.hide(&mut commands, id);
+                        ui.despawn_active(&mut commands, id);
+                        ui.evict_cache_entry(&mut commands, id);
                         continue;
                     }
                 };
+                let eval_ms = eval_started.elapsed().as_secs_f64() * 1000.0;
 
                 let Some(wrapper) = ui.roots.get(id).copied() else {
                     // No mounted root; fall back to remount.
+                    tracing::debug!(
+                        target: "ui.perf",
+                        screen = %id,
+                        patch_count,
+                        apply_ms,
+                        eval_ms,
+                        "ui patch remounting (missing wrapper)"
+                    );
                     remount_screen(&mut commands, &mut ui, id, new_eval, rt);
                     continue;
                 };
 
+                if new_eval == old_eval {
+                    rt.eval_root = Some(new_eval);
+                    ui.roots.insert(id.clone(), wrapper);
+                    ui.runtimes.insert(id.clone(), rt);
+                    tracing::debug!(
+                        target: "ui.perf",
+                        screen = %id,
+                        patch_count,
+                        apply_ms,
+                        eval_ms,
+                        total_ms = started.elapsed().as_secs_f64() * 1000.0,
+                        "ui patch no-op (eval unchanged)"
+                    );
+                    continue;
+                }
+
+                let reconcile_started = Instant::now();
                 // Collect existing entities for this screen.
                 let mut existing: HashMap<String, Entity> = HashMap::new();
                 collect_entities_by_key(wrapper, id, &elements, &children_q, &mut existing);
                 let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::new();
                 flatten_defs_by_runtime_key(&old_eval, &mut old_defs);
                 let mut used: HashSet<Entity> = HashSet::new();
+                let existing_count = existing.len();
+                let old_nodes = runtime::count_widget_nodes(&old_eval);
+                let new_nodes = runtime::count_widget_nodes(&new_eval);
 
                 // Find content root entity (child of wrapper that is not cursor overlay).
                 // The content root is the one whose runtime_key matches old_eval.runtime_key.
@@ -824,8 +1380,9 @@ fn handle_ui_packets(
                         &enter_actions,
                         &leave_actions,
                         &hover_styles,
-                        &draggables,
-                        &droppables,
+                        &drag_q.draggables,
+                        &drag_q.droppables,
+                        &virtual_lists,
                         &children_q,
                     );
                     let mut despawned: HashSet<Entity> = HashSet::new();
@@ -900,13 +1457,254 @@ fn handle_ui_packets(
                     rt.root_entity = Some(wrapper);
                     ui.roots.insert(id.clone(), wrapper);
                     ui.runtimes.insert(id.clone(), rt);
+                    tracing::debug!(
+                        target: "ui.perf",
+                        screen = %id,
+                        patch_count,
+                        apply_ms,
+                        eval_ms,
+                        reconcile_ms = reconcile_started.elapsed().as_secs_f64() * 1000.0,
+                        total_ms = started.elapsed().as_secs_f64() * 1000.0,
+                        existing_count,
+                        used_count = used.len(),
+                        old_nodes,
+                        new_nodes,
+                        reason = "patch",
+                        "ui patch reconciled"
+                    );
                 } else {
                     // Could not locate content root; fall back to remount.
+                    tracing::debug!(
+                        target: "ui.perf",
+                        screen = %id,
+                        patch_count,
+                        apply_ms,
+                        eval_ms,
+                        existing_count,
+                        old_nodes,
+                        new_nodes,
+                        "ui patch falling back to remount"
+                    );
                     remount_screen(&mut commands, &mut ui, id, new_eval, rt);
                 }
             }
             ServerMessage::UiHide { id } => ui.hide(&mut commands, id),
             _ => {}
+        }
+    }
+}
+
+fn handle_virtual_scroll_range_changes(
+    changed: Query<
+        (
+            &spawn::UiElement,
+            &spawn::UiVirtualList,
+            &bevy_ui::ComputedNode,
+            &bevy_ui::ScrollPosition,
+        ),
+        (Changed<spawn::UiVirtualList>, With<spawn::UiVirtualChildren>),
+    >,
+    mut ui: ResMut<UiManager>,
+    mut commands: Commands,
+    mut texts: Query<(
+        &mut bevy_ui::prelude::Text,
+        &mut bevy_text::TextColor,
+        &mut bevy_text::TextFont,
+    )>,
+    mut images: Query<&mut spawn::UiImageSrc>,
+    mut bgs: Query<&mut bevy_ui::BackgroundColor>,
+    mut borders: Query<&mut bevy_ui::BorderColor>,
+    mut nodes: Query<&mut bevy_ui::Node>,
+    elements: Query<(Entity, &spawn::UiElement)>,
+    click_actions: Query<&spawn::UiClickAction>,
+    enter_actions: Query<&spawn::UiPointerEnterAction>,
+    leave_actions: Query<&spawn::UiPointerLeaveAction>,
+    hover_styles: Query<&spawn::UiHoverStyle>,
+    drag_q: DragQueries,
+    virtual_lists: Query<&spawn::UiVirtualList>,
+    children_q: Query<&bevy_ecs::hierarchy::Children>,
+) {
+    // Collect affected screens (edge-triggered by Changed<UiVirtualList>).
+    let mut affected: HashMap<String, Vec<(String, runtime::VirtualWindowHint)>> = HashMap::new();
+    for (el, virt, computed, scroll_pos) in &changed {
+        if !ui.runtimes.contains_key(&el.ui_id) {
+            continue;
+        }
+        let viewport_h = computed.size().y * computed.inverse_scale_factor;
+        let scroll_y = scroll_pos.y.max(0.0);
+        tracing::debug!(
+            target: "ui.perf",
+            screen = %el.ui_id,
+            start = virt.visible_start,
+            end = virt.visible_end,
+            total = virt.item_count,
+            scroll_y,
+            viewport_h,
+            elapsed_ms = 0.0f64,
+            "ui virtual window range changed"
+        );
+        let hint = runtime::VirtualWindowHint {
+            scroll_y,
+            viewport_h,
+        };
+        affected
+            .entry(el.ui_id.clone())
+            .or_default()
+            .push((el.runtime_key.clone(), hint));
+    }
+    if affected.is_empty() {
+        return;
+    }
+
+    for (ui_id, hints) in affected {
+        let Some(mut rt) = ui.runtimes.remove(&ui_id) else {
+            continue;
+        };
+        for (key, hint) in hints {
+            rt.set_virtual_window_hint(key, hint);
+        }
+
+        let old_eval = match rt.eval_root.clone() {
+            Some(e) => e,
+            None => {
+                ui.runtimes.insert(ui_id, rt);
+                continue;
+            }
+        };
+        let eval_started = Instant::now();
+        let new_eval = match rt.evaluate() {
+            Ok(r) => r,
+            Err(e) => {
+                warn!("ui `{ui_id}` scroll-range eval failed: {e}; hiding");
+                ui.despawn_active(&mut commands, &ui_id);
+                ui.evict_cache_entry(&mut commands, &ui_id);
+                continue;
+            }
+        };
+        let eval_ms = eval_started.elapsed().as_secs_f64() * 1000.0;
+
+        let Some(wrapper) = ui.roots.get(&ui_id).copied() else {
+            remount_screen(&mut commands, &mut ui, &ui_id, new_eval, rt);
+            continue;
+        };
+
+        if new_eval == old_eval {
+            rt.eval_root = Some(new_eval);
+            ui.roots.insert(ui_id.clone(), wrapper);
+            ui.runtimes.insert(ui_id.clone(), rt);
+            continue;
+        }
+
+        let reconcile_started = Instant::now();
+        let mut existing: HashMap<String, Entity> = HashMap::new();
+        collect_entities_by_key(wrapper, &ui_id, &elements, &children_q, &mut existing);
+        let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::new();
+        flatten_defs_by_runtime_key(&old_eval, &mut old_defs);
+        let mut used: HashSet<Entity> = HashSet::new();
+        let content_key = old_eval.runtime_key.clone().unwrap_or_default();
+        let content_entity = existing.get(&content_key).copied();
+
+        if let Some(content_entity) = content_entity {
+            let new_content_entity = realize_node(
+                &mut commands,
+                &ui_id,
+                &new_eval,
+                spawn::Inherited {
+                    color: bevy_color::Color::srgb(1.0, 1.0, 1.0),
+                    font_size: 16.0,
+                },
+                &existing,
+                &old_defs,
+                &mut used,
+                &mut texts,
+                &mut images,
+                &mut bgs,
+                &mut borders,
+                &mut nodes,
+                &elements,
+                &click_actions,
+                &enter_actions,
+                &leave_actions,
+                &hover_styles,
+                &drag_q.draggables,
+                &drag_q.droppables,
+                &virtual_lists,
+                &children_q,
+            );
+            let mut despawned: HashSet<Entity> = HashSet::new();
+            if new_content_entity != content_entity {
+                collect_subtree(content_entity, &children_q, &mut despawned);
+                commands.entity(content_entity).despawn();
+                commands
+                    .entity(wrapper)
+                    .insert_children(0, &[new_content_entity]);
+            }
+            used.insert(new_content_entity);
+
+            if let Ok(wrapper_children) = children_q.get(wrapper) {
+                for child in wrapper_children.iter() {
+                    if child == new_content_entity || despawned.contains(&child) {
+                        continue;
+                    }
+                    collect_subtree(child, &children_q, &mut despawned);
+                    commands.entity(child).despawn();
+                }
+            }
+
+            let mut cursor_overlays: Vec<Entity> = Vec::new();
+            for (i, child_def) in new_eval.children.iter().enumerate() {
+                if child_def.kind == parse::WidgetKind::Cursor {
+                    let mut warnings = Vec::new();
+                    let mut ov = Vec::new();
+                    let e = spawn::spawn_widget(
+                        &mut commands,
+                        &ui_id,
+                        child_def,
+                        child_def
+                            .runtime_key
+                            .as_deref()
+                            .unwrap_or(&format!("#cursor{i}")),
+                        spawn::Inherited {
+                            color: bevy_color::Color::srgb(1.0, 1.0, 1.0),
+                            font_size: 16.0,
+                        },
+                        &mut warnings,
+                        &mut ov,
+                        true,
+                    );
+                    cursor_overlays.push(e);
+                    cursor_overlays.extend(ov);
+                }
+            }
+            if !cursor_overlays.is_empty() {
+                commands.entity(wrapper).add_children(&cursor_overlays);
+            }
+
+            for (k, e) in &existing {
+                if *e == wrapper || used.contains(e) || despawned.contains(e) {
+                    continue;
+                }
+                if old_defs.contains_key(k) {
+                    collect_subtree(*e, &children_q, &mut despawned);
+                    commands.entity(*e).despawn();
+                }
+            }
+
+            rt.eval_root = Some(new_eval);
+            rt.root_entity = Some(wrapper);
+            ui.roots.insert(ui_id.clone(), wrapper);
+            ui.runtimes.insert(ui_id.clone(), rt);
+            tracing::debug!(
+                target: "ui.perf",
+                screen = %ui_id,
+                eval_ms,
+                reconcile_ms = reconcile_started.elapsed().as_secs_f64() * 1000.0,
+                reason = "scroll_range",
+                "ui virtual window reconciled"
+            );
+        } else {
+            warn!("ui `{ui_id}`: scroll-range reconcile could not locate content root, remounting");
+            remount_screen(&mut commands, &mut ui, &ui_id, new_eval, rt);
         }
     }
 }
@@ -917,6 +1715,57 @@ fn hide_on_disconnect(
     mut commands: Commands,
 ) {
     if connected.is_changed() && !connected.get() {
+        // hide_remote() clears non-loopback active/cached screens; preserve loopback dev UI.
         ui.hide_remote(&mut commands);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reused_node_layout_attr_resolution_changes_for_width() {
+        // zj1 guard: style resolution reflects changed layout attrs; reconcile reapplies Node.
+        let mut old_attrs = parse::Attrs::new();
+        old_attrs.insert("width".into(), "10".into());
+        old_attrs.insert("height".into(), "12".into());
+        let mut new_attrs = parse::Attrs::new();
+        new_attrs.insert("width".into(), "20".into());
+        new_attrs.insert("height".into(), "12".into());
+        let mut warnings = Vec::new();
+        let old = style::resolve(parse::WidgetKind::Div, &old_attrs, &mut warnings);
+        let new = style::resolve(parse::WidgetKind::Div, &new_attrs, &mut warnings);
+        assert_eq!(old.node.width, bevy_ui::Val::Px(10.0));
+        assert_eq!(new.node.width, bevy_ui::Val::Px(20.0));
+        assert_eq!(new.node.height, bevy_ui::Val::Px(12.0));
+    }
+
+    #[test]
+    fn cache_opt_in_attr_is_detected() {
+        let parsed = parse::parse_ui(r#"<div cache="true"></div>"#).unwrap();
+        assert!(UiManager::is_cacheable_template(&parsed.root));
+        let parsed_lru = parse::parse_ui(r#"<div cache="lru"></div>"#).unwrap();
+        assert!(UiManager::is_cacheable_template(&parsed_lru.root));
+        let parsed_no = parse::parse_ui(r#"<div></div>"#).unwrap();
+        assert!(!UiManager::is_cacheable_template(&parsed_no.root));
+    }
+
+    #[test]
+    fn cache_order_tracks_lru() {
+        let mut ui = UiManager::default();
+        ui.touch_cache_order("a");
+        ui.touch_cache_order("b");
+        ui.touch_cache_order("a");
+        assert_eq!(
+            ui.cache_order,
+            std::collections::VecDeque::from(vec!["b".to_owned(), "a".to_owned()])
+        );
+        let removed = ui.remove_cache_entry("b");
+        assert!(removed.is_none());
+        assert_eq!(
+            ui.cache_order,
+            std::collections::VecDeque::from(vec!["a".to_owned()])
+        );
     }
 }

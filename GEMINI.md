@@ -83,6 +83,14 @@ Use Beads (`bd`) for executable work tracking; keep design artifacts in `documen
 - For quick fixes/small changes, a `bd` issue is enough; no spec required.
 - Use `bd prime` when starting work or when beads context is stale.
 
+## Engine / mod boundary (non-negotiable)
+
+- Engine (`client/`, `server/`, `common/`, engine crates) provides **SDUI + scripting + very limited generic primitives** (net/chunk/world/block plumbing, generic data containers/components, events, UI runtime/transport).
+- **No game mechanics in engine `.rs`.** Inventory/creative/hotbar UX, item/game rules, crafting/quests/mode flows, and similar gameplay behavior belong to **mods/scripts**.
+- If a feature answers “how this game plays” -> mod. If it answers “how any mod can render UI / run scripts / sync generic state safely” -> engine primitive.
+- Do not add “temporary” gameplay shortcuts in Rust; extend mod/script API instead.
+- **TS is the canonical mod/scripting direction.** Do not add new Lua gameplay/mod code; Lua removal is tracked in Beads and documented in `documentation/architecture/engine-mod-boundary.md`.
+
 ## Agent skills
 
 ### Issue tracker

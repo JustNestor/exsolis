@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 pub mod blocks;
 mod chunk_blocks;
+pub mod container;
 pub mod inventory;
 
 pub use blocks::{
@@ -279,9 +280,17 @@ pub enum ClientMessage {
 }
 
 /// Typed value for SDUI state stores and patch payloads.
+///
+/// Wire format note: [`ServerMessage`] is serialized with bincode on the
+/// network (see client/server `net.rs`). Bincode does not support serde's
+/// adjacently/internally tagged enum representations, so this enum uses
+/// the default externally-tagged representation (bincode variant index).
+/// Do NOT add `#[serde(tag = ..., content = ...)]` here — it breaks
+/// bincode deserialization (`deserialize_identifier`/`deserialize_any`)
+/// and every `UiMount`/`UiPatch` packet gets dropped as unreadable.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "t", content = "v", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum UiValue {
     Null,
     Bool(bool),
@@ -374,9 +383,12 @@ impl From<&str> for UiValue {
 }
 
 /// A state-store patch for a mounted SDUI screen.
+///
+/// Wire format note: same bincode constraint as [`UiValue`] — externally
+/// tagged representation only, no serde `tag` attribute.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum UiPatchOp {
     /// Set/replace value at a dotted path (`slots.0.count`). Missing
     /// intermediate objects are created by the client runtime.
@@ -608,7 +620,7 @@ pub fn is_valid_mod_action_id(id: &str) -> bool {
 
 #[cfg(test)]
 mod ui_value_tests {
-    use super::{UiPatchOp, UiValue};
+    use super::{ServerMessage, UiPatchOp, UiValue};
     use std::collections::BTreeMap;
 
     #[test]
@@ -640,5 +652,81 @@ mod ui_value_tests {
         let json = serde_json::to_string(&patches).unwrap();
         let back: Vec<UiPatchOp> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, patches);
+    }
+
+    /// Regression test: ServerMessage goes over the wire as bincode
+    /// (client/server `net.rs`). Adjacently/internally tagged serde enums
+    /// serialize with bincode but fail to deserialize, which silently
+    /// dropped every UiMount/UiPatch packet ("bad packet from server").
+    /// Pin the exact wire roundtrip for the SDUI messages and payloads.
+    #[test]
+    fn ui_messages_bincode_roundtrip() {
+        let mut state = BTreeMap::new();
+        state.insert("title".to_string(), UiValue::from("Inventory"));
+        state.insert("selected".to_string(), UiValue::from(3i32));
+        state.insert("ratio".to_string(), UiValue::from(1.5f64));
+        state.insert("open".to_string(), UiValue::Bool(true));
+        state.insert("held".to_string(), UiValue::Null);
+        state.insert(
+            "slots".to_string(),
+            UiValue::Array(vec![UiValue::from(1i32), UiValue::from("wood")]),
+        );
+
+        let messages = [
+            ServerMessage::UiMount {
+                id: "inv".to_string(),
+                xml: "<div>{{title}}</div>".to_string(),
+                state: UiValue::Map(state),
+            },
+            ServerMessage::UiPatch {
+                id: "inv".to_string(),
+                patches: vec![
+                    UiPatchOp::Set {
+                        path: "slots.0.count".to_string(),
+                        value: UiValue::from(12i32),
+                    },
+                    UiPatchOp::Remove {
+                        path: "held".to_string(),
+                    },
+                    UiPatchOp::Replace {
+                        state: UiValue::object(),
+                    },
+                ],
+            },
+            ServerMessage::UiHide {
+                id: "inv".to_string(),
+            },
+        ];
+
+        for msg in &messages {
+            let bytes = bincode::serialize(msg).unwrap();
+            let back: ServerMessage = bincode::deserialize(&bytes).unwrap();
+            match (&back, msg) {
+                (
+                    ServerMessage::UiMount {
+                        id: a,
+                        xml: b,
+                        state: c,
+                    },
+                    ServerMessage::UiMount {
+                        id: d,
+                        xml: e,
+                        state: f,
+                    },
+                ) => {
+                    assert_eq!((a, b, c), (d, e, f));
+                }
+                (
+                    ServerMessage::UiPatch { id: a, patches: b },
+                    ServerMessage::UiPatch { id: c, patches: d },
+                ) => {
+                    assert_eq!((a, b), (c, d));
+                }
+                (ServerMessage::UiHide { id: a }, ServerMessage::UiHide { id: b }) => {
+                    assert_eq!(a, b);
+                }
+                (a, b) => panic!("variant mismatch: {a:?} vs {b:?}"),
+            }
+        }
     }
 }

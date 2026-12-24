@@ -115,6 +115,48 @@ impl Default for UiVirtualList {
     }
 }
 
+/// Windowed child defs for a virtualized scroll container (Option A).
+/// `defs` contains only the currently materialized window; spacers preserve extent.
+#[derive(Component, Clone, Debug)]
+pub struct UiVirtualChildren {
+    pub ui_id: String,
+    pub defs: Vec<WidgetDef>,
+    pub total_count: usize,
+    pub window_start: usize,
+    pub window_end: usize,
+    pub inherited_color: Color,
+    pub inherited_font_size: f32,
+    /// Bumped when defs/content are refreshed so window sync can detect stale rows.
+    pub generation: u64,
+}
+
+/// Tracks last materialized window to avoid rebuilding every frame.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+pub struct UiVirtualWindowState {
+    pub start: usize,
+    pub end: usize,
+    pub total: usize,
+    pub generation: u64,
+}
+
+/// Stable-ish content fingerprint for virtualized defs so row refreshes can
+/// detect changes even when the visible range/total is unchanged.
+pub fn virtual_defs_generation(defs: &[WidgetDef]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    // WidgetDef is Debug+Clone but not Hash; Debug includes the visible content.
+    format!("{defs:?}").hash(&mut hasher);
+    hasher.finish()
+}
+
+#[derive(Component, Clone, Copy, Debug)]
+pub struct UiVirtualSpacer {
+    pub top: bool,
+}
+
+#[derive(Component, Clone, Copy, Debug)]
+pub struct UiVirtualItem;
+
 /// Pure helper for computing the visible item index window with overscan.
 pub fn compute_virtual_range(
     item_count: usize,
@@ -123,18 +165,13 @@ pub fn compute_virtual_range(
     scroll_offset: f32,
     overscan: usize,
 ) -> (usize, usize, usize) {
-    if item_count == 0 {
-        return (0, 0, 0);
-    }
-    if item_height <= 0.0 {
-        return (item_count, 0, item_count);
-    }
-    let viewport_items = (viewport_size / item_height).ceil() as usize;
-    let offset = scroll_offset.max(0.0);
-    let start_idx = (offset / item_height).floor() as usize;
-    let visible_start = start_idx.saturating_sub(overscan);
-    let visible_end = (start_idx + viewport_items + overscan + 1).min(item_count);
-    (viewport_items, visible_start, visible_end)
+    crate::ui::runtime::compute_virtual_range(
+        item_count,
+        item_height,
+        viewport_size,
+        scroll_offset,
+        overscan,
+    )
 }
 
 pub fn update_virtual_lists(
@@ -144,39 +181,52 @@ pub fn update_virtual_lists(
         &bevy_ui::ScrollPosition,
         &Children,
         &mut UiVirtualList,
+        Option<&UiVirtualChildren>,
     )>,
-    child_nodes: Query<(&ComputedNode, Option<&UiScrollbarRail>)>,
+    child_nodes: Query<(
+        &ComputedNode,
+        Option<&UiScrollbarRail>,
+        Option<&UiVirtualSpacer>,
+    )>,
 ) {
-    for (node, computed, scroll_pos, children, mut virt) in &mut lists {
-        let mut item_count = 0;
+    for (node, computed, scroll_pos, children, mut virt, virtual_children) in &mut lists {
+        // For real windowed lists, item count comes from metadata (Option A).
+        let mut item_count = virtual_children.map(|v| v.total_count).unwrap_or(0usize);
         let mut first_item_height = 0.0;
         let mut first_item_width = 0.0;
 
-        for &child in children {
-            if let Ok((child_comp, rail)) = child_nodes.get(child) {
-                if rail.is_none() {
-                    item_count += 1;
-                    if first_item_height <= 0.0 {
-                        let h = child_comp.size().y * child_comp.inverse_scale_factor;
-                        if h > 0.0 {
-                            first_item_height = h;
+        if virtual_children.is_none() {
+            item_count = 0;
+            for &child in children {
+                if let Ok((child_comp, rail, spacer)) = child_nodes.get(child) {
+                    if rail.is_none() && spacer.is_none() {
+                        item_count += 1;
+                        if first_item_height <= 0.0 {
+                            let h = child_comp.size().y * child_comp.inverse_scale_factor;
+                            if h > 0.0 {
+                                first_item_height = h;
+                            }
                         }
-                    }
-                    if first_item_width <= 0.0 {
-                        let w = child_comp.size().x * child_comp.inverse_scale_factor;
-                        if w > 0.0 {
-                            first_item_width = w;
+                        if first_item_width <= 0.0 {
+                            let w = child_comp.size().x * child_comp.inverse_scale_factor;
+                            if w > 0.0 {
+                                first_item_width = w;
+                            }
                         }
                     }
                 }
             }
         }
 
-        virt.item_count = item_count;
+        let mut next = *virt;
+        next.item_count = item_count;
         if item_count == 0 {
-            virt.viewport_items = 0;
-            virt.visible_start = 0;
-            virt.visible_end = 0;
+            next.viewport_items = 0;
+            next.visible_start = 0;
+            next.visible_end = 0;
+            if *virt != next {
+                *virt = next;
+            }
             continue;
         }
 
@@ -188,41 +238,196 @@ pub fn update_virtual_lists(
                 Val::Px(g) => g,
                 _ => 0.0,
             };
-            if virt.item_height <= 0.0 && first_item_width > 0.0 {
-                virt.item_height = first_item_width + col_gap;
+            if next.item_height <= 0.0 && first_item_width > 0.0 {
+                next.item_height = first_item_width + col_gap;
             }
 
             let viewport_w = computed.size().x * computed.inverse_scale_factor;
             let (vp_items, v_start, v_end) = compute_virtual_range(
                 item_count,
-                virt.item_height,
+                next.item_height,
                 viewport_w,
                 scroll_pos.x,
-                virt.overscan,
+                next.overscan,
             );
-            virt.viewport_items = vp_items;
-            virt.visible_start = v_start;
-            virt.visible_end = v_end;
+            next.viewport_items = vp_items;
+            next.visible_start = v_start;
+            next.visible_end = v_end;
         } else {
             let row_gap = match node.row_gap {
                 Val::Px(g) => g,
                 _ => 0.0,
             };
-            if virt.item_height <= 0.0 && first_item_height > 0.0 {
-                virt.item_height = first_item_height + row_gap;
+            if next.item_height <= 0.0 && first_item_height > 0.0 {
+                next.item_height = first_item_height + row_gap;
             }
 
             let viewport_h = computed.size().y * computed.inverse_scale_factor;
             let (vp_items, v_start, v_end) = compute_virtual_range(
                 item_count,
-                virt.item_height,
+                next.item_height,
                 viewport_h,
                 scroll_pos.y,
-                virt.overscan,
+                next.overscan,
             );
-            virt.viewport_items = vp_items;
-            virt.visible_start = v_start;
-            virt.visible_end = v_end;
+            next.viewport_items = vp_items;
+            next.visible_start = v_start;
+            next.visible_end = v_end;
+        }
+
+        // Edge-triggered: only mutate when real range/size inputs changed.
+        if *virt != next {
+            *virt = next;
+        }
+    }
+}
+
+fn spawn_virtual_spacer(commands: &mut Commands, height: f32, top: bool) -> Entity {
+    commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Px(height.max(0.0)),
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            UiVirtualSpacer { top },
+            Pickable::IGNORE,
+            Name::new(if top {
+                "ui-virtual-spacer-top"
+            } else {
+                "ui-virtual-spacer-bottom"
+            }),
+        ))
+        .id()
+}
+
+fn despawn_recursive(commands: &mut Commands, entity: Entity, children_q: &Query<&Children>) {
+    // Bevy despawn() is recursive in this project; keep helper as a single
+    // place to despawn virtualized subtrees.
+    let _ = children_q;
+    commands.entity(entity).despawn();
+}
+
+pub fn sync_virtual_list_windows(
+    mut commands: Commands,
+    mut lists: Query<(
+        Entity,
+        &UiElement,
+        &UiVirtualList,
+        &UiVirtualChildren,
+        &mut UiVirtualWindowState,
+        Option<&Children>,
+    )>,
+    mut spacer_nodes: Query<&mut Node, With<UiVirtualSpacer>>,
+    child_meta: Query<(
+        Option<&UiVirtualSpacer>,
+        Option<&UiScrollbarRail>,
+        Option<&UiVirtualItem>,
+    )>,
+    children_q: Query<&Children>,
+) {
+    for (entity, element, virt, vchildren, mut state, children) in &mut lists {
+        if virt.item_height <= 0.0 {
+            continue;
+        }
+        let total = vchildren.total_count;
+        let start = vchildren.window_start.min(total);
+        let end = vchildren.window_end.min(total).max(start);
+        let desired = UiVirtualWindowState {
+            start,
+            end,
+            total,
+            generation: vchildren.generation,
+        };
+        if *state == desired {
+            // Keep spacer heights accurate even when range unchanged.
+            if let Some(children) = children {
+                let top_h = (start as f32) * virt.item_height;
+                let bottom_h = ((total.saturating_sub(end)) as f32) * virt.item_height;
+                for child in children.iter() {
+                    if let Ok((spacer, _, _)) = child_meta.get(child) {
+                        if let Some(spacer) = spacer {
+                            let h = Val::Px(if spacer.top { top_h } else { bottom_h }.max(0.0));
+                            if let Ok(mut node) = spacer_nodes.get_mut(child) {
+                                if node.height != h {
+                                    node.height = h;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Remove previous virtualized content (spacers + virtual items), keep scrollbars.
+        if let Some(children) = children {
+            for child in children.iter() {
+                if let Ok((spacer, rail, item)) = child_meta.get(child) {
+                    if rail.is_none() && (spacer.is_some() || item.is_some()) {
+                        despawn_recursive(&mut commands, child, &children_q);
+                    }
+                }
+            }
+        }
+
+        let top_h = (start as f32) * virt.item_height;
+        let bottom_h = ((total.saturating_sub(end)) as f32) * virt.item_height;
+        let top_spacer = spawn_virtual_spacer(&mut commands, top_h, true);
+        let bottom_spacer = spawn_virtual_spacer(&mut commands, bottom_h, false);
+
+        // Option A: defs are window-only; spawn as-is.
+        let mut spawned: Vec<Entity> = Vec::with_capacity(vchildren.defs.len() + 2);
+        spawned.push(top_spacer);
+        let inherited = Inherited {
+            color: vchildren.inherited_color,
+            font_size: vchildren.inherited_font_size,
+        };
+        for def in &vchildren.defs {
+            let mut warnings = Vec::new();
+            let mut cursor_overlays = Vec::new();
+            let key = def.runtime_key.clone().unwrap_or_default();
+            let child = spawn_widget(
+                &mut commands,
+                &vchildren.ui_id,
+                def,
+                &key,
+                inherited,
+                &mut warnings,
+                &mut cursor_overlays,
+                false,
+            );
+            commands.entity(child).insert(UiVirtualItem);
+            spawned.push(child);
+            // Cursor overlays are rare in virtualized rows; if present, attach as normal children.
+            for ov in cursor_overlays {
+                commands.entity(ov).insert(UiVirtualItem);
+                spawned.push(ov);
+            }
+            for w in warnings {
+                warn!("ui `{}`: {w}", vchildren.ui_id);
+            }
+        }
+        spawned.push(bottom_spacer);
+
+        // Insert before scrollbars so rails remain last (they were kept).
+        commands.entity(entity).insert_children(0, &spawned);
+        let changed = state.start != desired.start
+            || state.end != desired.end
+            || state.total != desired.total
+            || state.generation != desired.generation;
+        *state = desired;
+        if changed {
+            tracing::debug!(
+                target: "ui.perf",
+                screen = %element.ui_id,
+                start = state.start,
+                end = state.end,
+                total = state.total,
+                generation = state.generation,
+                "ui virtual window materialized"
+            );
         }
     }
 }
@@ -234,13 +439,18 @@ pub fn update_cursor_widgets(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut cursors: Query<&mut Node, With<UiCursorWidget>>,
 ) {
-    let Ok(window) = windows.single() else { return };
+    let Ok(window) = windows.single() else {
+        return;
+    };
     let Some(position) = window.cursor_position() else {
         return;
     };
     for mut node in &mut cursors {
-        node.left = Val::Px(position.x);
-        node.top = Val::Px(position.y);
+        let (x, y) = (Val::Px(position.x), Val::Px(position.y));
+        if node.left != x || node.top != y {
+            node.left = x;
+            node.top = y;
+        }
     }
 }
 
@@ -512,26 +722,36 @@ pub(crate) fn spawn_widget(
     // spawn below). Unreadable file => `image_src` is None and the widget
     // falls back to its `alt` text.
     let image_src: Option<&str> = if def.kind == WidgetKind::Image {
-        match def.src.as_deref().map(|s| (s, img_assets::probe_size(s))) {
-            Some((s, Some((w, h)))) => {
-                let (w, h) = (w as f32, h as f32);
-                node.aspect_ratio = Some(w / h);
-                if node.width == Val::Auto && node.height == Val::Auto {
-                    node.width = Val::Px(w);
-                    node.height = Val::Px(h);
-                } else {
-                    // Don't let `align: stretch` fight the aspect ratio.
-                    node.align_self = AlignSelf::FlexStart;
+        match def.src.as_deref() {
+            Some(src) if super::parse::is_valid_img_src(src) => {
+                match img_assets::probe_size(src) {
+                    Some((w, h)) => {
+                        let (w, h) = (w as f32, h as f32);
+                        node.aspect_ratio = Some(w / h);
+                        if node.width == Val::Auto && node.height == Val::Auto {
+                            node.width = Val::Px(w);
+                            node.height = Val::Px(h);
+                        } else {
+                            // Don't let `align: stretch` fight the aspect ratio.
+                            node.align_self = AlignSelf::FlexStart;
+                        }
+                        Some(src)
+                    }
+                    None => {
+                        warnings.push(format!(
+                            "<img>: cannot load {src:?} from assets/ui; showing alt text"
+                        ));
+                        None
+                    }
                 }
-                Some(s)
             }
-            _ => {
+            Some(src) => {
                 warnings.push(format!(
-                    "<img>: cannot load {:?} from assets/ui; showing alt text",
-                    def.src
+                    "<img>: invalid or unresolved `src` {src:?}; showing alt text"
                 ));
                 None
             }
+            None => None,
         }
     } else {
         None
@@ -556,6 +776,16 @@ pub(crate) fn spawn_widget(
         node.position_type = PositionType::Absolute;
     }
 
+    let virtual_item_height_px = virtual_item_height.unwrap_or(0.0);
+    let virtualize = is_scroll_area
+        && virtual_enabled
+        && virtual_item_height_px > 0.0
+        && scrolls_y
+        && def
+            .children
+            .iter()
+            .any(|child| child.kind != WidgetKind::Cursor);
+
     let mut e = commands.spawn((
         Name::new(format!("ui:{ui_id}/{element_id}")),
         node,
@@ -576,9 +806,9 @@ pub(crate) fn spawn_widget(
     }
     if is_scroll_area {
         e.insert((UiScrollArea, bevy_ui::ScrollPosition::default()));
-        if virtual_enabled {
+        if virtualize {
             e.insert(UiVirtualList {
-                item_height: virtual_item_height.unwrap_or(0.0),
+                item_height: virtual_item_height_px,
                 overscan: virtual_overscan.unwrap_or(2),
                 ..Default::default()
             });
@@ -705,26 +935,83 @@ pub(crate) fn spawn_widget(
 
     let id = e.id();
 
-    let kids: Vec<Entity> = def
-        .children
-        .iter()
-        .enumerate()
-        .filter(|(_, child)| child.kind != WidgetKind::Cursor)
-        .map(|(i, child)| {
-            spawn_widget(
+    if virtualize {
+        let window_defs: Vec<WidgetDef> = def
+            .children
+            .iter()
+            .filter(|child| child.kind != WidgetKind::Cursor)
+            .cloned()
+            .collect();
+        let (total, window_start, window_end) = if let Some(meta) = &def.virtual_window {
+            (meta.total_count, meta.window_start, meta.window_end)
+        } else {
+            // Fallback: no window metadata (non-windowed eval path) => treat as full list.
+            let total = window_defs.len();
+            (total, 0, total)
+        };
+        let generation = virtual_defs_generation(&window_defs);
+        commands.entity(id).insert((
+            UiVirtualChildren {
+                ui_id: ui_id.to_owned(),
+                defs: window_defs.clone(),
+                total_count: total,
+                window_start,
+                window_end,
+                inherited_color: inh.color,
+                inherited_font_size: inh.font_size,
+                generation,
+            },
+            UiVirtualWindowState {
+                start: window_start,
+                end: window_end,
+                total,
+                generation,
+            },
+        ));
+
+        let top_h = (window_start as f32) * virtual_item_height_px;
+        let bottom_h = ((total.saturating_sub(window_end)) as f32) * virtual_item_height_px;
+        let mut kids: Vec<Entity> = Vec::new();
+        kids.push(spawn_virtual_spacer(commands, top_h, true));
+        for child in &window_defs {
+            let key = child.runtime_key.clone().unwrap_or_default();
+            let child_e = spawn_widget(
                 commands,
                 ui_id,
                 child,
-                &format!("{path}.{i}"),
+                &key,
                 inh,
                 warnings,
                 cursor_overlays,
                 inside_cursor,
-            )
-        })
-        .collect();
-    if !kids.is_empty() {
+            );
+            commands.entity(child_e).insert(UiVirtualItem);
+            kids.push(child_e);
+        }
+        kids.push(spawn_virtual_spacer(commands, bottom_h, false));
         commands.entity(id).add_children(&kids);
+    } else {
+        let kids: Vec<Entity> = def
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, child)| child.kind != WidgetKind::Cursor)
+            .map(|(i, child)| {
+                spawn_widget(
+                    commands,
+                    ui_id,
+                    child,
+                    &format!("{path}.{i}"),
+                    inh,
+                    warnings,
+                    cursor_overlays,
+                    inside_cursor,
+                )
+            })
+            .collect();
+        if !kids.is_empty() {
+            commands.entity(id).add_children(&kids);
+        }
     }
     if def.kind == WidgetKind::Cursor {
         cursor_overlays.push(id);
@@ -761,6 +1048,29 @@ pub(crate) fn spawn_widget(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::parse::{WidgetDef, WidgetKind};
+
+    fn label_def(text: &str, key: &str) -> WidgetDef {
+        WidgetDef {
+            kind: WidgetKind::Label,
+            id: None,
+            on_click: None,
+            on_secondary_click: None,
+            on_pointer_enter: None,
+            on_pointer_leave: None,
+            data: None,
+            src: None,
+            alt: None,
+            attrs: Default::default(),
+            text: Some(text.to_owned()),
+            children: vec![],
+            v_if: None,
+            v_for: None,
+            key_expr: None,
+            runtime_key: Some(key.to_owned()),
+            virtual_window: None,
+        }
+    }
 
     #[test]
     fn test_compute_virtual_range_empty() {
@@ -805,5 +1115,109 @@ mod tests {
         assert_eq!(vp_items, 7);
         assert_eq!(start, 17); // 19 - 2 = 17
         assert_eq!(end, 20); // clamped to total items
+    }
+
+    #[test]
+    fn sync_virtual_window_rebuilds_when_defs_change_but_range_unchanged() {
+        use bevy_app::prelude::*;
+
+        let mut app = App::new();
+        app.add_systems(Update, sync_virtual_list_windows);
+
+        let old_item = app
+            .world_mut()
+            .spawn((
+                UiVirtualItem,
+                UiElement {
+                    ui_id: "inv".into(),
+                    element_id: String::new(),
+                    runtime_key: "old0".into(),
+                },
+            ))
+            .id();
+        let old_spacer_top = app
+            .world_mut()
+            .spawn((UiVirtualSpacer { top: true }, Node::default()))
+            .id();
+        let old_spacer_bottom = app
+            .world_mut()
+            .spawn((UiVirtualSpacer { top: false }, Node::default()))
+            .id();
+
+        let defs_v1 = vec![label_def("A", "row0")];
+        let gen_v1 = virtual_defs_generation(&defs_v1);
+        let container = app
+            .world_mut()
+            .spawn((
+                UiElement {
+                    ui_id: "inv".into(),
+                    element_id: "list".into(),
+                    runtime_key: "list".into(),
+                },
+                UiVirtualList {
+                    item_count: 1,
+                    item_height: 20.0,
+                    overscan: 1,
+                    viewport_items: 1,
+                    visible_start: 0,
+                    visible_end: 1,
+                },
+                UiVirtualChildren {
+                    ui_id: "inv".into(),
+                    defs: defs_v1,
+                    total_count: 1,
+                    window_start: 0,
+                    window_end: 1,
+                    inherited_color: Color::WHITE,
+                    inherited_font_size: 16.0,
+                    generation: gen_v1,
+                },
+                UiVirtualWindowState {
+                    start: 0,
+                    end: 1,
+                    total: 1,
+                    generation: gen_v1,
+                },
+            ))
+            .id();
+        app.world_mut().entity_mut(container).add_children(&[
+            old_spacer_top,
+            old_item,
+            old_spacer_bottom,
+        ]);
+
+        // Same range/total, different visible row content.
+        let defs_v2 = vec![label_def("B", "row0")];
+        let gen_v2 = virtual_defs_generation(&defs_v2);
+        assert_ne!(
+            gen_v1, gen_v2,
+            "test precondition: content generation must change"
+        );
+        {
+            let world = app.world_mut();
+            let mut vchildren = world.get_mut::<UiVirtualChildren>(container).unwrap();
+            vchildren.defs = defs_v2;
+            vchildren.generation = gen_v2;
+        }
+
+        app.update();
+
+        // Old virtual item must be replaced.
+        assert!(app.world().get_entity(old_item).is_err());
+
+        // New spawned row should exist with updated text.
+        let mut texts = Vec::new();
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&bevy_ui::prelude::Text, With<UiVirtualItem>>();
+        for text in q.iter(app.world()) {
+            texts.push(text.0.clone());
+        }
+        assert_eq!(texts, vec!["B".to_string()]);
+
+        // State should be updated to the new generation.
+        let state = app.world().get::<UiVirtualWindowState>(container).unwrap();
+        assert_eq!(state.generation, gen_v2);
+        assert_eq!((state.start, state.end, state.total), (0, 1, 1));
     }
 }

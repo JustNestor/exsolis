@@ -369,7 +369,9 @@ pub fn resolve(kind: WidgetKind, attrs: &Attrs, warnings: &mut Vec<String>) -> R
         scrollbar: get("scrollbar", parse_bool, attrs, warnings).unwrap_or(true),
         scrollbar_color: get("scrollbar-color", parse_color, attrs, warnings),
         scrollbar_track: get("scrollbar-track", parse_color, attrs, warnings),
-        virtual_enabled: get("virtual", parse_bool, attrs, warnings).unwrap_or(true),
+        // Default off: virtual windowing changes spawn/reconcile semantics and
+        // requires an explicit item height to preserve scroll extent.
+        virtual_enabled: get("virtual", parse_bool, attrs, warnings).unwrap_or(false),
         virtual_item_height: get("item-height", parse_val, attrs, warnings).and_then(|v| match v {
             Val::Px(px) => Some(px),
             _ => None,

@@ -1,13 +1,12 @@
-//! Authoritative hotbar/inventory wire sync — the protocol contract every
-//! game uses, independent of any creative/inventory UI.
+//! Authoritative hotbar/inventory wire sync — the protocol contract.
 //!
 //! `HotbarSyncLog` remembers the last snapshot sent to each player so the
 //! hotbar can be broadcast as a small diff (`InventorySyncDiff`) instead of a
 //! full resend — and so a no-op select or a click that mutated nothing skips
 //! the round trip entirely.
 //!
-//! The HUD itself (`send_hud`) lives in [`crate::ui`]; this module only owns
-//! the *wire* state. Presentation is a game-layer concern.
+//! This module owns generic inventory sync primitives only. Game-specific UI
+//! presentation (HUD/inventory screens) belongs to mods/scripts.
 
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
@@ -21,8 +20,8 @@ use crate::net::{self, OutgoingPacket};
 
 /// Last hotbar snapshot each player was last sent (full on join, then the
 /// running diff baseline). Lets the inventory sync path send deltas instead
-/// of re-sending the whole hotbar — and skip the HUD redraw entirely — when
-/// nothing actually changed (no-op selects, failed clicks).
+/// of re-sending the whole hotbar when nothing actually changed (no-op
+/// selects, failed clicks).
 #[derive(Resource, Default)]
 pub struct HotbarSyncLog {
     last: std::collections::HashMap<PlayerId, HotbarSync>,
@@ -48,11 +47,19 @@ impl HotbarSyncLog {
     }
 }
 
+/// Emitted when a player's inventory state was observed/changed by engine
+/// sync paths. Mods use this to refresh game UI (e.g. HUD/inventory screens).
+#[derive(Message, Debug, Clone, Copy)]
+pub struct InventoryChanged {
+    pub player_id: PlayerId,
+}
+
 pub struct InventorySyncPlugin;
 
 impl Plugin for InventorySyncPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HotbarSyncLog>();
+        app.init_resource::<HotbarSyncLog>()
+            .add_message::<InventoryChanged>();
         app.add_systems(
             Update,
             sync_new_inventories
@@ -64,14 +71,15 @@ impl Plugin for InventorySyncPlugin {
 
 /// Authoritative hotbar snapshot for one player: the first HOTBAR_SIZE
 /// slots as `(name, count)` plus the selected index. The client renders
-/// exactly this (HUD + hotbar row); the full 36 live in Lua snapshots.
+/// this wire snapshot (hotbar). Full inventory state is exposed to scripts
+/// through generic inventory APIs/events.
 pub(crate) fn send_inventory_sync(
     player_id: PlayerId,
     inventory: &Inventory,
     blocks: &ServerBlocks,
     outgoing: &mut MessageWriter<OutgoingPacket>,
     hotbar_log: &mut HotbarSyncLog,
-    ui_state: &mut crate::ui_state::UiStateStore,
+    changed: &mut MessageWriter<InventoryChanged>,
 ) {
     let slots = inventory
         .hotbar()
@@ -84,8 +92,10 @@ pub(crate) fn send_inventory_sync(
     if let Some((prev_slots, prev_selected)) = hotbar_log.snapshot(player_id) {
         let (changes, selected_change) = hotbar_diff(&prev_slots, &slots, prev_selected, selected);
         if changes.is_empty() && selected_change.is_none() {
-            // Nothing moved (a no-op select, or a click that mutated
-            // nothing): skip the resend *and* the HUD redraw entirely.
+            // No hotbar wire diff (mutation may be in non-hotbar slots 9..35,
+            // or a true no-op). Skip the wire resend but still notify mods so
+            // non-hotbar inventory mutations refresh UI.
+            changed.write(InventoryChanged { player_id });
             return;
         }
         outgoing.write(OutgoingPacket::to(
@@ -103,8 +113,7 @@ pub(crate) fn send_inventory_sync(
         ));
         hotbar_log.record(player_id, &sync);
     }
-    // Server-driven hotbar HUD: mounted once, then patched on changes.
-    crate::ui::sync_hud(player_id, inventory, blocks, outgoing, ui_state);
+    changed.write(InventoryChanged { player_id });
 }
 
 /// Diff two hotbar snapshots. Pure (no ECS, no I/O) so it can be unit
@@ -138,7 +147,7 @@ fn sync_new_inventories(
     blocks: Res<ServerBlocks>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
-    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
+    mut changed: MessageWriter<InventoryChanged>,
 ) {
     for (entity, inventory) in query.iter() {
         let Some(&player_id) = player_map.entity_to_playerid.get(&entity) else {
@@ -151,7 +160,7 @@ fn sync_new_inventories(
             &blocks,
             &mut outgoing,
             &mut hotbar_log,
-            &mut ui_state,
+            &mut changed,
         );
     }
 }

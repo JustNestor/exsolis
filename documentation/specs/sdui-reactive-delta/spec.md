@@ -38,6 +38,8 @@ New types:
 - `UiValue`: `Null | Bool(bool) | I64(i64) | F64(f64) | String(String) | Array(Vec<UiValue>) | Map(BTreeMap<String, UiValue>)` (exact shape may vary, must be serde-stable and typed)
 - `UiPatchOp`: `Set { path: String, value: UiValue } | Remove { path: String } | Replace { state: UiValue }`
 
+Wire encoding is bincode (client/server `net.rs`), so `UiValue`/`UiPatchOp` must use serde's default externally-tagged representation — **no `#[serde(tag/content)]`**. Bincode cannot deserialize adjacently/internally tagged enums; that mistake made every `UiMount`/`UiPatch` packet drop on the client ("bad packet from server", inventory never opened). The TS host parses `UiValue` JSON with serde (`parse_ui_value`), so JSON producers must emit the externally-tagged shape (e.g. `{"i64": 64}`, `{"map": {...}}`).
+
 `ClientMessage::UiAction` / `UiDrag` unchanged.
 
 ## Client runtime

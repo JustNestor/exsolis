@@ -1,5 +1,4 @@
 use crate::blocks::ServerBlocks;
-use crate::creative::CreativeGiveRequested;
 use crate::entities::{DespawnEntityRequest, SpawnEntityRequest, SpawnExtra};
 use crate::interaction::{
     BreakBlockRequested, PlaceBlockRequested, SelectHotbarRequested, UseBlockRequested,
@@ -25,6 +24,7 @@ impl Plugin for EventsPlugin {
             .add_message::<PlayerLeaved>()
             .add_message::<ChatMessage>()
             .add_message::<RenderDistanceRequested>()
+            .add_message::<CreativeGiveRequested>()
             .add_systems(
                 Update,
                 (dispatch_incoming, handle_player_join)
@@ -48,6 +48,13 @@ pub struct PlayerLeaved(pub PlayerId);
 pub struct ChatMessage {
     author: Entity,
     message: String,
+}
+
+/// Client requested a creative give by block name. Routed to scripts/mods.
+#[derive(Message)]
+pub struct CreativeGiveRequested {
+    pub player_id: PlayerId,
+    pub name: String,
 }
 
 pub fn on_server_event(
@@ -131,7 +138,8 @@ pub(crate) fn spawn_joined_player(
         client_id,
         ServerMessage::YourPlayerId(client_id),
     ));
-    let block_list = crate::creative::sorted_block_names(blocks);
+    let mut block_list = blocks.0.creative_names().into_iter().collect::<Vec<_>>();
+    block_list.sort();
     info!(
         "[BlockList] sending {} blocks to player {}",
         block_list.len(),

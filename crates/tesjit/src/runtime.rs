@@ -352,7 +352,7 @@ impl TesjitRuntime {
     pub fn make_string(&self, text: &str) -> i64 {
         let bytes = text.as_bytes();
         let Some(ptr) = self.alloc(8 + bytes.len()) else {
-            return 0;
+            return self.trap_hit(TrapKind::OutOfMemory);
         };
         unsafe {
             std::ptr::write_unaligned(ptr as *mut i64, bytes.len() as i64);

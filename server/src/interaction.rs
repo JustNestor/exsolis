@@ -111,7 +111,7 @@ fn handle_select_hotbar(
     blocks: Res<ServerBlocks>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
-    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
+    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
     for ev in events.read() {
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
@@ -136,7 +136,7 @@ fn handle_select_hotbar(
             &blocks,
             &mut outgoing,
             &mut hotbar_log,
-            &mut ui_state,
+            &mut inv_changed,
         );
     }
 }
@@ -340,7 +340,7 @@ pub(crate) fn handle_place_block(
     loaded_by: Query<(&crate::Player, &ChunkRenderState)>,
     blocks: Res<ServerBlocks>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
-    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
+    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
     for ev in events.read() {
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
@@ -479,7 +479,7 @@ pub(crate) fn handle_place_block(
                 &blocks,
                 &mut outgoing,
                 &mut hotbar_log,
-                &mut ui_state,
+                &mut inv_changed,
             );
             // Placing a container block brings its block entity into being.
             // Keyed by position, so replacing the block at a position that
@@ -700,7 +700,7 @@ pub(crate) fn handle_break_block(
     blocks: Res<ServerBlocks>,
     mut applied: MessageWriter<BreakBlockApplied>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
-    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
+    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
     for ev in events.read() {
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
@@ -801,7 +801,7 @@ pub(crate) fn handle_break_block(
                     &blocks,
                     &mut outgoing,
                     &mut hotbar_log,
-                    &mut ui_state,
+                    &mut inv_changed,
                 );
             }
             applied.write(BreakBlockApplied {

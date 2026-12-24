@@ -103,13 +103,19 @@ pub fn on_ui_click(
     let Some(action) = action else {
         return;
     };
+    // `Click` fires on release, so `mouse.pressed` no longer sees the button.
+    let mut buttons = (*mouse).clone();
+    buttons.press(match click.event().button {
+        PointerButton::Secondary => MouseButton::Right,
+        _ => MouseButton::Left,
+    });
     click.propagate(false);
     route(
         el,
         action,
         act.data.as_deref(),
         &keyboard,
-        &mouse,
+        &buttons,
         &mut ui,
         &mut commands,
         &mut out,

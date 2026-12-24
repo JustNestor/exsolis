@@ -2,7 +2,7 @@
 //!
 //! Mirrors `interaction.rs`'s shape (as seen from `events.rs`): a
 //! `dispatch_incoming` match arm turns the raw `ClientMessage` into a
-//! `*Requested` `Message`, and a system here owns everything downstream
+//! `*Requested*` `Message`, and a system here owns everything downstream
 //! of that. `UiActionRequested` / `UiDragRequested` are deliberately NOT
 //! "the mod's problem to validate" — every field the client controls
 //! (`ui_id`, `element_id`, `action`, `data`) is untrusted per the
@@ -15,11 +15,9 @@
 //! the event. What a mod does in response (unlock a chest, move an item,
 //! deny an interaction) is out of scope for this module entirely.
 //!
-//! What this module explicitly does NOT do, per the "inventory API is
-//! being deprecated" note: no `Inventory` access, no slot semantics, no
-//! opinion about what `source_id`/`target_id`/`action` *mean*. That is
-//! 100% moved into modding space — see the note at the bottom of
-//! `scripting.rs` for what's still needed there to make that work.
+//! This module owns generic SDUI transport/validation primitives only.
+//! Game-specific screens/HUD flows (inventory/creative/hotbar) belong to
+//! mods/scripts.
 
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
@@ -29,8 +27,6 @@ use exsolis_common::{
     PlayerId, ServerMessage, UI_DRAG_MAX_ID_LEN, UI_MAX_ACTION_LEN, UI_MAX_ID_LEN, UI_MAX_OPEN,
 };
 
-use crate::Inventory;
-use crate::blocks::ServerBlocks;
 use crate::net::{GameplaySet, IncomingPacket, OutgoingPacket};
 
 pub struct UiPlugin;
@@ -56,64 +52,6 @@ impl Plugin for UiPlugin {
                     .before(crate::net::flush_outgoing),
             );
     }
-}
-
-const HUD_XML: &str = include_str!("../../assets/xml/hud.xml");
-
-/// Mount HUD once and patch only changed state on hotbar/selection changes.
-pub(crate) fn sync_hud(
-    player_id: PlayerId,
-    inventory: &Inventory,
-    blocks: &ServerBlocks,
-    outgoing: &mut MessageWriter<OutgoingPacket>,
-    ui_state: &mut crate::ui_state::UiStateStore,
-) {
-    let state = hud_state(inventory, blocks);
-    if ui_state.is_open(player_id, "hud") {
-        ui_state.patch_object(outgoing, player_id, "hud", state);
-    } else {
-        ui_state.mount(outgoing, player_id, "hud", HUD_XML, state);
-    }
-}
-
-pub(crate) fn hud_state(inventory: &Inventory, blocks: &ServerBlocks) -> exsolis_common::UiValue {
-    use exsolis_common::UiValue;
-    use std::collections::BTreeMap;
-    let selected = inventory.selected_index() as usize;
-    let mut slots = Vec::with_capacity(exsolis_common::HOTBAR_SIZE);
-    for (i, slot) in inventory.hotbar().iter().enumerate() {
-        let mut cell = BTreeMap::new();
-        let is_selected = i == selected;
-        cell.insert("index".to_string(), UiValue::from(i as i64));
-        cell.insert(
-            "bg".to_string(),
-            UiValue::from(if is_selected { "#c8c8c8" } else { "#222222cc" }),
-        );
-        cell.insert(
-            "border".to_string(),
-            UiValue::from(if is_selected { "#ffffff" } else { "#555555" }),
-        );
-        if let Some(s) = slot {
-            if let Some(def) = blocks.0.def(s.item) {
-                let prefix = if def.placeable { "block#" } else { "item#" };
-                cell.insert(
-                    "img".to_string(),
-                    UiValue::from(format!("{prefix}{}", def.name)),
-                );
-                cell.insert("count".to_string(), UiValue::from(s.amount));
-            } else {
-                cell.insert("img".to_string(), UiValue::Null);
-                cell.insert("count".to_string(), UiValue::Null);
-            }
-        } else {
-            cell.insert("img".to_string(), UiValue::Null);
-            cell.insert("count".to_string(), UiValue::Null);
-        }
-        slots.push(UiValue::Map(cell));
-    }
-    let mut root = BTreeMap::new();
-    root.insert("slots".to_string(), UiValue::Array(slots));
-    UiValue::Map(root)
 }
 
 /// A validated `UiAction`, ready for a mod's `on("ui_action", ...)`
