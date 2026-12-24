@@ -101,8 +101,14 @@ declare function player_x(id: string): f64;
 declare function player_y(id: string): f64;
 declare function player_z(id: string): f64;
 
-/** Expand a UI template to client-ready XML. */
-declare function render_xml(file: string): string;
+/** Mount a reactive SDUI screen (state_json is a UiValue JSON object). */
+declare function ui_mount(player_id: string, id: string, xml: string, state_json: string): void;
+/** Patch one state path (value_json is a UiValue JSON value). */
+declare function ui_patch_set(player_id: string, id: string, path: string, value_json: string): void;
+/** Replace whole screen state (state_json is a UiValue JSON object). */
+declare function ui_patch_replace(player_id: string, id: string, state_json: string): void;
+/** Hide a mounted SDUI screen. */
+declare function ui_hide(player_id: string, id: string): void;
 
 /** Register a keybind on the client. */
 declare function register_keybind(id: string, default_key: string, description: string): void;

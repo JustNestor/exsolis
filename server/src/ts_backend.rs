@@ -422,18 +422,6 @@ unsafe fn ts_str(s: i64) -> String {
     }
 }
 
-/// Expand a UI template to client-ready XML, same pipeline the Lua mods use.
-///
-/// Data stays on the Rust side for now: a TS mod sends the resulting XML with
-/// `send(player, "ui_show", xml)`. (Passing a data table *into* the renderer
-/// is what the ABI work in the roadmap is for.)
-fn render_xml(file: &str) -> String {
-    crate::ui_template::render_file(file, &Default::default()).unwrap_or_else(|e| {
-        warn!("ts mod: render_xml({file}) failed: {e}");
-        String::new()
-    })
-}
-
 fn host_fns() -> Vec<HostFn> {
     vec![
         HostFn::new("log", vec![Ty::F64], Ty::Void, host_log as *const u8),
@@ -522,10 +510,28 @@ fn host_fns() -> Vec<HostFn> {
             host_player_z as *const u8,
         ),
         HostFn::new(
-            "render_xml",
-            vec![Ty::Str],
-            Ty::Str,
-            host_render_xml as *const u8,
+            "ui_mount",
+            vec![Ty::Str, Ty::Str, Ty::Str, Ty::Str],
+            Ty::Void,
+            host_ui_mount as *const u8,
+        ),
+        HostFn::new(
+            "ui_patch_set",
+            vec![Ty::Str, Ty::Str, Ty::Str, Ty::Str],
+            Ty::Void,
+            host_ui_patch_set as *const u8,
+        ),
+        HostFn::new(
+            "ui_patch_replace",
+            vec![Ty::Str, Ty::Str, Ty::Str],
+            Ty::Void,
+            host_ui_patch_replace as *const u8,
+        ),
+        HostFn::new(
+            "ui_hide",
+            vec![Ty::Str, Ty::Str],
+            Ty::Void,
+            host_ui_hide as *const u8,
         ),
         HostFn::new(
             "query_players",
@@ -1123,11 +1129,81 @@ extern "C" fn host_row_stride() -> i32 {
     std::mem::size_of::<PlayerRow>() as i32
 }
 
-extern "C" fn host_render_xml(file: i64) -> i64 {
-    let file = unsafe { ts_str(file) };
-    let xml = render_xml(&file);
-    debug!("ts mod: render_xml({file}) -> {} bytes", xml.len());
-    tesjit::runtime::host_string(&xml)
+fn parse_player_id(s: &str) -> Option<PlayerId> {
+    s.parse::<PlayerId>().ok()
+}
+
+fn parse_ui_value(json: &str) -> exsolis_common::UiValue {
+    serde_json::from_str::<exsolis_common::UiValue>(json).unwrap_or(exsolis_common::UiValue::Null)
+}
+
+extern "C" fn host_ui_mount(player_id: i64, id: i64, xml: i64, state_json: i64) {
+    let (player_id, id, xml, state_json) = unsafe {
+        (
+            ts_str(player_id),
+            ts_str(id),
+            ts_str(xml),
+            ts_str(state_json),
+        )
+    };
+    let Some(player_id) = parse_player_id(&player_id) else {
+        warn!("ts mod: ui_mount bad player id");
+        return;
+    };
+    queue(ScriptRequest::UiMount {
+        player_id,
+        id,
+        xml,
+        state: parse_ui_value(&state_json),
+    });
+}
+
+extern "C" fn host_ui_patch_set(player_id: i64, id: i64, path: i64, value_json: i64) {
+    let (player_id, id, path, value_json) = unsafe {
+        (
+            ts_str(player_id),
+            ts_str(id),
+            ts_str(path),
+            ts_str(value_json),
+        )
+    };
+    let Some(player_id) = parse_player_id(&player_id) else {
+        warn!("ts mod: ui_patch_set bad player id");
+        return;
+    };
+    queue(ScriptRequest::UiPatch {
+        player_id,
+        id,
+        patches: vec![exsolis_common::UiPatchOp::Set {
+            path,
+            value: parse_ui_value(&value_json),
+        }],
+    });
+}
+
+extern "C" fn host_ui_patch_replace(player_id: i64, id: i64, state_json: i64) {
+    let (player_id, id, state_json) =
+        unsafe { (ts_str(player_id), ts_str(id), ts_str(state_json)) };
+    let Some(player_id) = parse_player_id(&player_id) else {
+        warn!("ts mod: ui_patch_replace bad player id");
+        return;
+    };
+    queue(ScriptRequest::UiPatch {
+        player_id,
+        id,
+        patches: vec![exsolis_common::UiPatchOp::Replace {
+            state: parse_ui_value(&state_json),
+        }],
+    });
+}
+
+extern "C" fn host_ui_hide(player_id: i64, id: i64) {
+    let (player_id, id) = unsafe { (ts_str(player_id), ts_str(id)) };
+    let Some(player_id) = parse_player_id(&player_id) else {
+        warn!("ts mod: ui_hide bad player id");
+        return;
+    };
+    queue(ScriptRequest::UiHide { player_id, id });
 }
 
 extern "C" fn host_register_keybind(id: i64, key: i64, description: i64) {
@@ -2068,6 +2144,7 @@ fn ts_drain_system(
     player_map: Res<crate::PlayerMap>,
     mut inventories: Query<&mut crate::Inventory>,
     mut hotbar_log: ResMut<crate::inventory_sync::HotbarSyncLog>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
 ) {
     let outbox = runtime.outbox();
     let requests = outbox
@@ -2091,6 +2168,7 @@ fn ts_drain_system(
         &player_map,
         &mut inventories,
         &mut hotbar_log,
+        &mut ui_state,
     );
 }
 

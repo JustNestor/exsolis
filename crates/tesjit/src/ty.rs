@@ -343,9 +343,7 @@ impl Ty {
                 "Query<{row}, [{}]>",
                 filters
                     .iter()
-                    .map(|filter| {
-                        format!("{}<{}>", filter.kind.name(), filter.component.name)
-                    })
+                    .map(|filter| { format!("{}<{}>", filter.kind.name(), filter.component.name) })
                     .collect::<Vec<_>>()
                     .join(", ")
             )

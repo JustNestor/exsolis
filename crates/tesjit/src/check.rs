@@ -82,7 +82,6 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-
     /// Parse `export default { update: sysFn }` into provisional SystemExport entries.
     fn parse_default_export(&mut self, obj: &oxc_ast::ast::ObjectExpression<'_>) {
         for prop in &obj.properties {
@@ -138,7 +137,8 @@ impl<'a> Lowerer<'a> {
                         self.types.insert(name.clone(), Ty::Struct(layout));
                     } else {
                         // Scalar component: synthesize single-field layout.
-                        match StructLayout::repr_c(&name, vec![("value".into(), (**inner).clone())]) {
+                        match StructLayout::repr_c(&name, vec![("value".into(), (**inner).clone())])
+                        {
                             Ok(layout) => {
                                 let layout = Arc::new(layout);
                                 self.components.push(ComponentDecl {
@@ -165,7 +165,8 @@ impl<'a> Lowerer<'a> {
                         });
                         self.types.insert(name.clone(), Ty::Struct(layout));
                     } else {
-                        match StructLayout::repr_c(&name, vec![("value".into(), (**inner).clone())]) {
+                        match StructLayout::repr_c(&name, vec![("value".into(), (**inner).clone())])
+                        {
                             Ok(layout) => {
                                 let layout = Arc::new(layout);
                                 self.components.push(ComponentDecl {
@@ -205,9 +206,7 @@ impl<'a> Lowerer<'a> {
     /// `import type { Lightning } from "@mymod/lightning"` makes `Lightning`
     /// usable as a query term.
     fn lower_import(&mut self, import: &oxc_ast::ast::ImportDeclaration<'_>) {
-        use oxc_ast::ast::{
-            ImportDeclarationSpecifier, ImportOrExportKind, ModuleExportName,
-        };
+        use oxc_ast::ast::{ImportDeclarationSpecifier, ImportOrExportKind, ModuleExportName};
 
         // Value imports are not supported — JIT modules are isolated.
         if import.import_kind != ImportOrExportKind::Type {
@@ -220,12 +219,19 @@ impl<'a> Lowerer<'a> {
             match rest.split_once('/') {
                 Some((ns, name)) => {
                     let mut chars = name.chars();
-                    let cap = chars.next().map(|c| c.to_ascii_uppercase()).into_iter().collect::<String>()
+                    let cap = chars
+                        .next()
+                        .map(|c| c.to_ascii_uppercase())
+                        .into_iter()
+                        .collect::<String>()
                         + chars.as_str();
                     format!("{ns}:{cap}")
                 }
                 None => {
-                    self.at(import.span, format!("invalid type import source `{source}`"));
+                    self.at(
+                        import.span,
+                        format!("invalid type import source `{source}`"),
+                    );
                     return;
                 }
             }
@@ -233,7 +239,10 @@ impl<'a> Lowerer<'a> {
             source.to_owned()
         };
         let Some(specifiers) = &import.specifiers else {
-            self.at(import.span, "`import type` must name at least one component");
+            self.at(
+                import.span,
+                "`import type` must name at least one component",
+            );
             return;
         };
         for spec in specifiers {
@@ -264,7 +273,8 @@ impl<'a> Lowerer<'a> {
                 continue;
             };
             let _ = imported; // local name is what matters for the alias
-            self.types.insert(s.local.name.to_string(), Ty::Struct(layout));
+            self.types
+                .insert(s.local.name.to_string(), Ty::Struct(layout));
         }
     }
 
@@ -291,7 +301,10 @@ impl<'a> Lowerer<'a> {
                         Err(e) => self.at(iface.span, e.to_string()),
                     }
                 }
-                _ => self.at(iface.span, "only property signatures supported in interfaces"),
+                _ => self.at(
+                    iface.span,
+                    "only property signatures supported in interfaces",
+                ),
             }
         }
         match StructLayout::repr_c(&name, fields) {
@@ -356,7 +369,9 @@ impl<'a> Lowerer<'a> {
                 }
                 // export default { update: foo } — collect system schedule.
                 Statement::ExportDefaultDeclaration(e) => {
-                    if let oxc_ast::ast::ExportDefaultDeclarationKind::ObjectExpression(obj) = &e.declaration {
+                    if let oxc_ast::ast::ExportDefaultDeclarationKind::ObjectExpression(obj) =
+                        &e.declaration
+                    {
                         self.parse_default_export(obj);
                     }
                 }
@@ -585,7 +600,10 @@ impl<'a> Lowerer<'a> {
                 }
                 Ty::Component(_) | Ty::Resource(_) => {
                     // These are type-level markers, not values — reject as params.
-                    self.at(p.span, format!("`{pty}` is not a valid parameter type; use Query/Res/Mut"));
+                    self.at(
+                        p.span,
+                        format!("`{pty}` is not a valid parameter type; use Query/Res/Mut"),
+                    );
                     return None;
                 }
                 _ => {}
@@ -1670,7 +1688,10 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                 let ty = self.locals[slot].ty.clone();
                 // Reject whole-struct copies (phase-2 rule).
                 if matches!(ty, Ty::Struct(_)) {
-                    return self.poison(a.span, "copying a struct is not supported; assign fields individually");
+                    return self.poison(
+                        a.span,
+                        "copying a struct is not supported; assign fields individually",
+                    );
                 }
                 let rhs = self.expr(&a.right, Some(ty.clone()));
                 let op = if a.operator == AssignmentOperator::Assign {
@@ -1812,7 +1833,8 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                         }
                         let Some(entity) = c.arguments.first().and_then(|a| a.as_expression())
                         else {
-                            return self.poison(c.span, "spread world.get arguments are unsupported");
+                            return self
+                                .poison(c.span, "spread world.get arguments are unsupported");
                         };
                         let entity = self.expr(entity, None);
                         if entity.ty != Ty::Entity {
@@ -2327,9 +2349,7 @@ fn ty_of_x(
         TSType::TSNumberKeyword(_) => Ok(Ty::F64),
         TSType::TSBooleanKeyword(_) => Ok(Ty::Bool),
         TSType::TSStringKeyword(_) => Ok(Ty::Str),
-        TSType::TSArrayType(arr) => {
-            Ok(Ty::Array(Box::new(ty_of_x(&arr.element_type, host, env)?)))
-        }
+        TSType::TSArrayType(arr) => Ok(Ty::Array(Box::new(ty_of_x(&arr.element_type, host, env)?))),
         TSType::TSTupleType(tuple) => {
             let elements = tuple
                 .element_types
@@ -2353,10 +2373,9 @@ fn ty_of_x(
                                 ));
                             }
                         };
-                        let ann = p
-                            .type_annotation
-                            .as_ref()
-                            .ok_or_else(|| crate::diag::plain(format!("field `{name}` needs a type")))?;
+                        let ann = p.type_annotation.as_ref().ok_or_else(|| {
+                            crate::diag::plain(format!("field `{name}` needs a type"))
+                        })?;
                         let fty = ty_of_x(&ann.type_annotation, host, env)?;
                         fields.push((name, fty));
                     }
@@ -2367,8 +2386,7 @@ fn ty_of_x(
                     }
                 }
             }
-            let layout = StructLayout::repr_c("", fields)
-                .map_err(crate::diag::plain)?;
+            let layout = StructLayout::repr_c("", fields).map_err(crate::diag::plain)?;
             Ok(Ty::Struct(Arc::new(layout)))
         }
         TSType::TSTypeReference(r) => match &r.type_name {
@@ -2470,10 +2488,9 @@ fn ty_of_x(
                     Ok(Ty::Mut(Box::new(ty_of_x(&args.params[0], host, env)?)))
                 }
                 "Component" => {
-                    let args = r
-                        .type_arguments
-                        .as_ref()
-                        .ok_or_else(|| crate::diag::plain("Component<T> requires <T>".to_string()))?;
+                    let args = r.type_arguments.as_ref().ok_or_else(|| {
+                        crate::diag::plain("Component<T> requires <T>".to_string())
+                    })?;
                     if args.params.is_empty() {
                         return Err(crate::diag::plain("Component<T> requires <T>".to_string()));
                     }
@@ -2482,10 +2499,9 @@ fn ty_of_x(
                     Ok(Ty::Component(Box::new(inner)))
                 }
                 "Resource" => {
-                    let args = r
-                        .type_arguments
-                        .as_ref()
-                        .ok_or_else(|| crate::diag::plain("Resource<T> requires <T>".to_string()))?;
+                    let args = r.type_arguments.as_ref().ok_or_else(|| {
+                        crate::diag::plain("Resource<T> requires <T>".to_string())
+                    })?;
                     if args.params.is_empty() {
                         return Err(crate::diag::plain("Resource<T> requires <T>".to_string()));
                     }
@@ -2497,9 +2513,10 @@ fn ty_of_x(
                 "World" => Ok(Ty::World),
                 "Added" | "Changed" => {
                     let kind = id.name.as_str();
-                    let args = r.type_arguments.as_ref().ok_or_else(|| {
-                        crate::diag::plain(format!("{kind}<T> requires <T>"))
-                    })?;
+                    let args = r
+                        .type_arguments
+                        .as_ref()
+                        .ok_or_else(|| crate::diag::plain(format!("{kind}<T> requires <T>")))?;
                     if args.params.len() != 1 {
                         return Err(crate::diag::plain(format!(
                             "{kind}<T> requires exactly one component type"

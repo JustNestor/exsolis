@@ -71,17 +71,12 @@ pub(crate) fn send_inventory_sync(
     blocks: &ServerBlocks,
     outgoing: &mut MessageWriter<OutgoingPacket>,
     hotbar_log: &mut HotbarSyncLog,
+    ui_state: &mut crate::ui_state::UiStateStore,
 ) {
     let slots = inventory
         .hotbar()
         .iter()
-        .map(|slot| {
-            slot.and_then(|s| {
-                blocks
-                    .name(s.item)
-                    .map(|name| (name.to_string(), s.amount))
-            })
-        })
+        .map(|slot| slot.and_then(|s| blocks.name(s.item).map(|name| (name.to_string(), s.amount))))
         .collect::<Vec<_>>();
     let selected = inventory.selected_index();
     let sync: HotbarSync = (slots.clone(), selected);
@@ -108,11 +103,8 @@ pub(crate) fn send_inventory_sync(
         ));
         hotbar_log.record(player_id, &sync);
     }
-    // Server-driven hotbar HUD: tiny non-modal screen, redrawn only when
-    // the hotbar actually changed (or the selection moved). Render failures
-    // only log (the wire sync above already went out; the HUD is redundant
-    // display).
-    crate::ui::send_hud(player_id, inventory, blocks, outgoing);
+    // Server-driven hotbar HUD: mounted once, then patched on changes.
+    crate::ui::sync_hud(player_id, inventory, blocks, outgoing, ui_state);
 }
 
 /// Diff two hotbar snapshots. Pure (no ECS, no I/O) so it can be unit
@@ -146,13 +138,21 @@ fn sync_new_inventories(
     blocks: Res<ServerBlocks>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
 ) {
     for (entity, inventory) in query.iter() {
         let Some(&player_id) = player_map.entity_to_playerid.get(&entity) else {
             continue;
         };
         debug!("[InventorySync] initial sync for player {player_id}");
-        send_inventory_sync(player_id, inventory, &blocks, &mut outgoing, &mut hotbar_log);
+        send_inventory_sync(
+            player_id,
+            inventory,
+            &blocks,
+            &mut outgoing,
+            &mut hotbar_log,
+            &mut ui_state,
+        );
     }
 }
 

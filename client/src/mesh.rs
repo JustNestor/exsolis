@@ -235,8 +235,7 @@ pub(crate) fn build_chunk_mesh(
                     origin.z + z as f32,
                 );
                 let (ix, iy, iz) = (x as i32, y as i32, z as i32);
-                let translucent =
-                    model.render_type == crate::loader::RenderType::Translucent;
+                let translucent = model.render_type == crate::loader::RenderType::Translucent;
                 let mut bucket = Bucket {
                     vertices: if translucent {
                         &mut mesh.trans_vertices

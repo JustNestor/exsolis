@@ -38,7 +38,10 @@ pub fn mc_pack_dir() -> Option<PathBuf> {
 /// same sort => same ids on both sides. Any divergence is logged loudly.
 pub fn scan_mc_block_names(pack_dir: &std::path::Path) -> Vec<String> {
     let mut names = Vec::new();
-    let dir = pack_dir.join("assets").join("minecraft").join("blockstates");
+    let dir = pack_dir
+        .join("assets")
+        .join("minecraft")
+        .join("blockstates");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return names;
     };
@@ -163,10 +166,7 @@ pub fn apply_biome_tint(px: &mut [u8]) {
 }
 
 impl McAssets {
-    pub fn model_for<'a>(
-        &'a self,
-        name: &'a str,
-    ) -> Option<(&'a BakedModel, &'a str)> {
+    pub fn model_for<'a>(&'a self, name: &'a str) -> Option<(&'a BakedModel, &'a str)> {
         Self::model_for_baked(&self.baked, name).map(|m| (m, name))
     }
 
@@ -297,9 +297,7 @@ impl Plugin for McAssetsPlugin {
                         ] {
                             let mc = legacy_mc_name(legacy).unwrap();
                             if !baked.contains_key(mc) {
-                                bevy_log::warn!(
-                                    "McPack: legacy {legacy} has no baked {mc}"
-                                );
+                                bevy_log::warn!("McPack: legacy {legacy} has no baked {mc}");
                             }
                         }
                         assets.animated = report.animated_textures;
@@ -336,11 +334,9 @@ impl Plugin for McAssetsPlugin {
                                     Ok((mut model, report)) => {
                                         let key = format!("thaumcraft:{stem}");
                                         let baked_model = std::mem::take(&mut model.baked);
-                                        let baked_model =
-                                            retarget_bb_textures(baked_model, &stem);
+                                        let baked_model = retarget_bb_textures(baked_model, &stem);
                                         for img in &model.textures {
-                                            let tkey =
-                                                format!("thaumcraft/{stem}/{}", img.name);
+                                            let tkey = format!("thaumcraft/{stem}/{}", img.name);
                                             Arc::get_mut(&mut assets.embedded)
                                                 .expect("sole owner at startup")
                                                 .insert(
@@ -367,17 +363,17 @@ impl Plugin for McAssetsPlugin {
                                 }
                             }
                             if count > 0 {
-                                bevy_log::info!("TcPack: {count} prop models from {}", tc.display());
+                                bevy_log::info!(
+                                    "TcPack: {count} prop models from {}",
+                                    tc.display()
+                                );
                             }
                         }
                         assets.baked = Arc::new(baked);
                         assets.pack_dir = Some(dir.clone());
                         assets.item_icons = Arc::new(pack.item_icons());
                         if !assets.item_icons.is_empty() {
-                            bevy_log::info!(
-                                "McPack: {} item icons",
-                                assets.item_icons.len()
-                            );
+                            bevy_log::info!("McPack: {} item icons", assets.item_icons.len());
                         }
                     }
                     Err(e) => {

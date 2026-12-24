@@ -39,8 +39,7 @@ impl Plugin for StreamingPlugin {
     }
 }
 
-static FIRST_SYNC: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static FIRST_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn receive_chunk_updates(
     mut commands: Commands,

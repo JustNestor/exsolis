@@ -222,7 +222,10 @@ fn receive_entity_messages(
                     // joins. Wait for the spawn.
                     continue;
                 };
-                debug!("block anim state update: entity {entity_id} block {block} -> {:?}", state);
+                debug!(
+                    "block anim state update: entity {entity_id} block {block} -> {:?}",
+                    state
+                );
                 commands.entity(entity).insert(EntityAnimState {
                     block: block.clone(),
                     state: *state,
@@ -353,7 +356,10 @@ fn drive_block_animations(
         if to_clip == from_clip {
             continue;
         }
-        let from_name = skeleton.clips.get(from_clip as usize).map(|c| c.name.clone());
+        let from_name = skeleton
+            .clips
+            .get(from_clip as usize)
+            .map(|c| c.name.clone());
         let from_state = from_name
             .as_deref()
             .and_then(|n| set.state_for_clip_name(n))

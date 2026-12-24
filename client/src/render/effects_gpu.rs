@@ -55,8 +55,7 @@ use super::{
     effects::*,
     gpu::FrameData,
     world_data::{
-        WORLD_CELL_COUNT, WORLD_TAG_BYTES, WORLD_WINDOW_CELLS, world_buffer_bytes,
-        world_cell_bytes,
+        WORLD_CELL_COUNT, WORLD_TAG_BYTES, WORLD_WINDOW_CELLS, world_buffer_bytes, world_cell_bytes,
     },
 };
 
@@ -607,8 +606,11 @@ impl EffectGpuState {
         };
         let buffers = effect.instances[instance_index].buffers.clone();
         for buffer in &buffers {
-            tcx.try_write_buffer::<[u8]>(self.arena_id, buffer.offset..buffer.offset + buffer.size)?
-                .fill(0);
+            tcx.try_write_buffer::<[u8]>(
+                self.arena_id,
+                buffer.offset..buffer.offset + buffer.size,
+            )?
+            .fill(0);
         }
         let lifetime = event
             .lifetime_seconds
@@ -737,8 +739,7 @@ impl EffectGpuState {
     ) -> TaskResult {
         // WGSL rounds struct size up to its alignment (16 with a vec3 member);
         // binding a smaller range than the declared struct is invalid.
-        let payload_size =
-            align_up(payload.len().max(MIN_DESCRIPTOR_RANGE as usize) as u64, 16);
+        let payload_size = align_up(payload.len().max(MIN_DESCRIPTOR_RANGE as usize) as u64, 16);
         let action_offset = align_up(*transient, self.storage_alignment);
         let frame_offset = align_up(action_offset + payload_size, self.storage_alignment);
         let end = frame_offset + FRAME_BYTES as u64;

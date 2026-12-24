@@ -200,14 +200,7 @@ impl AnimChannel {
     /// bevy's `cubic_spline_interpolation` in
     /// `bevy_animation/src/gltf_curves.rs`, so values match bit-for-bit.
     #[inline]
-    fn cubic_component(
-        v0: f32,
-        out_tan0: f32,
-        in_tan1: f32,
-        v1: f32,
-        s: f32,
-        dt: f32,
-    ) -> f32 {
+    fn cubic_component(v0: f32, out_tan0: f32, in_tan1: f32, v1: f32, s: f32, dt: f32) -> f32 {
         let c0 = 2.0 * s * s * s - 3.0 * s * s + 1.0;
         let c1 = dt * (s * s * s - 2.0 * s * s + s);
         let c2 = -2.0 * s * s * s + 3.0 * s * s;
@@ -266,7 +259,12 @@ impl AnimChannel {
                         let mut t = [0.0f32; 3];
                         for i in 0..3 {
                             t[i] = Self::cubic_component(
-                                val_u[i], out_tan_u[i], in_tan_v[i], val_v[i], f, span,
+                                val_u[i],
+                                out_tan_u[i],
+                                in_tan_v[i],
+                                val_v[i],
+                                f,
+                                span,
                             );
                         }
                         out.translation = Vec3::from_array(t);
@@ -275,7 +273,12 @@ impl AnimChannel {
                         let mut s = [0.0f32; 3];
                         for i in 0..3 {
                             s[i] = Self::cubic_component(
-                                val_u[i], out_tan_u[i], in_tan_v[i], val_v[i], f, span,
+                                val_u[i],
+                                out_tan_u[i],
+                                in_tan_v[i],
+                                val_v[i],
+                                f,
+                                span,
                             );
                         }
                         out.scale = Vec3::from_array(s);
@@ -284,7 +287,12 @@ impl AnimChannel {
                         let mut q = [0.0f32; 4];
                         for i in 0..4 {
                             q[i] = Self::cubic_component(
-                                val_u[i], out_tan_u[i], in_tan_v[i], val_v[i], f, span,
+                                val_u[i],
+                                out_tan_u[i],
+                                in_tan_v[i],
+                                val_v[i],
+                                f,
+                                span,
                             );
                         }
                         // Cubic interpolation does not preserve unit length,

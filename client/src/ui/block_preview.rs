@@ -43,10 +43,7 @@ pub fn texture_path_for(pack_dir: &Path, key: &str) -> Option<PathBuf> {
     if namespace.is_empty() || rest.is_empty() {
         return None;
     }
-    let base = pack_dir
-        .join("assets")
-        .join(namespace)
-        .join("textures");
+    let base = pack_dir.join("assets").join(namespace).join("textures");
     for candidate in [
         base.join(format!("{rest}.png")),
         base.join(format!("{}.png", rest.replace("block/block/", "block/"))),
@@ -127,12 +124,7 @@ pub fn decode_block(
         if !is_visible(quad) {
             continue;
         }
-        let tex = load_preview_texture(
-            &mut tex_cache,
-            &quad.texture,
-            pack_dir,
-            embedded,
-        );
+        let tex = load_preview_texture(&mut tex_cache, &quad.texture, pack_dir, embedded);
         let Some((tw, th, _)) = tex else {
             if !missing_logged {
                 debug!("block preview `{name}`: missing texture, skipping quads");
@@ -151,12 +143,7 @@ pub fn decode_block(
         }
     }
     for tri in &model.tris {
-        let tex = load_preview_texture(
-            &mut tex_cache,
-            &tri.texture,
-            pack_dir,
-            embedded,
-        );
+        let tex = load_preview_texture(&mut tex_cache, &tri.texture, pack_dir, embedded);
         if tex.is_none() {
             if !missing_logged {
                 debug!("block preview `{name}`: missing texture, skipping tris");
@@ -186,10 +173,7 @@ pub fn decode_block(
         // Iso `sy` grows upwards with the cube top; screen y grows
         // downwards, so map min->top directly (no flip: flipping here is
         // what turned every icon upside down).
-        (
-            pad + (sx - min[0]) * scale,
-            pad + (sy - min[1]) * scale,
-        )
+        (pad + (sx - min[0]) * scale, pad + (sy - min[1]) * scale)
     };
 
     // Painter order: far quads first, near quads overdraw them. The z-buffer
@@ -258,7 +242,9 @@ pub fn decode_block(
                 (sx, sy, (v[0] + v[2]) - v[1], uv[0], uv[1])
             })
             .collect();
-        draw_tri(&pts[0], &pts[1], &pts[2], tw, th, px, shade, &mut rgba, &mut zbuf);
+        draw_tri(
+            &pts[0], &pts[1], &pts[2], tw, th, px, shade, &mut rgba, &mut zbuf,
+        );
     }
 
     let opaque = rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
@@ -402,14 +388,12 @@ fn draw_tri(
 mod tests {
     use super::*;
 
-
     #[test]
     fn rasterizes_stone_preview() {
         let Some(pack_dir) = crate::loader::mc_pack_dir() else {
             return;
         };
-        let pack = crate::loader::McPack::load(&pack_dir, "minecraft")
-            .expect("pack loads in dev");
+        let pack = crate::loader::McPack::load(&pack_dir, "minecraft").expect("pack loads in dev");
         let (models, _) = pack.bake_all();
         let baked: HashMap<String, BakedModel> = models
             .into_iter()

@@ -13,8 +13,8 @@ pub(crate) mod effects;
 mod effects_gpu;
 pub mod gpu;
 mod meshing;
-pub(crate) mod world_data;
 pub mod ui_pass;
+pub(crate) mod world_data;
 
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;

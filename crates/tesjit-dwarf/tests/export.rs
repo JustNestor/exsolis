@@ -209,12 +209,23 @@ fn dwo_siblings_recover_types_the_binary_cannot() {
     let tesjit_dwarf::TypeArgs::Struct(fields) = &outer.args else {
         panic!("Outer is a struct");
     };
-    let offset_of = |name: &str| fields.fields.iter().find(|f| f.name == name).map(|f| f.offset);
+    let offset_of = |name: &str| {
+        fields
+            .fields
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| f.offset)
+    };
     // Field offsets come from DWARF, so they match the compiled layout whatever
     // order the source declared them in.
-    assert!(offset_of("nested").is_some() && offset_of("n").is_some(), "{fields:?}");
+    assert!(
+        offset_of("nested").is_some() && offset_of("n").is_some(),
+        "{fields:?}"
+    );
     let nested_off = offset_of("nested").unwrap();
-    let nested = db.get("fixture::Nested").expect("Nested recovered from .dwo");
+    let nested = db
+        .get("fixture::Nested")
+        .expect("Nested recovered from .dwo");
     let nested_a = match &nested.args {
         tesjit_dwarf::TypeArgs::Struct(f) => f
             .fields
@@ -228,20 +239,22 @@ fn dwo_siblings_recover_types_the_binary_cannot() {
     // `repr(Rust)` puts the u64 first, so `a` lives at offset 8 — and only the
     // DWARF export knows that. A mod reading `Nested` has to use this offset,
     // not the declaration order.
-    assert_eq!((nested.size, nested_a), (16, 8), "repr(Rust) reorders fields");
+    assert_eq!(
+        (nested.size, nested_a),
+        (16, 8),
+        "repr(Rust) reorders fields"
+    );
 
     // And the nested struct is embedded at an offset the exporter reports, not
     // the one the source order suggests.
-    let nested_bytes = |name: &str| {
-        match &db.get("fixture::Nested").unwrap().args {
-            tesjit_dwarf::TypeArgs::Struct(f) => f
-                .fields
-                .iter()
-                .find(|f| f.name == name)
-                .map(|f| f.offset)
-                .unwrap_or(0),
-            _ => 0,
-        }
+    let nested_bytes = |name: &str| match &db.get("fixture::Nested").unwrap().args {
+        tesjit_dwarf::TypeArgs::Struct(f) => f
+            .fields
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| f.offset)
+            .unwrap_or(0),
+        _ => 0,
     };
     let _ = nested_bytes("a");
     // The composed layout: `flag` (1 byte, u64-aligned) then `nested` then `n`.

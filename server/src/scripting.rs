@@ -47,7 +47,9 @@ use bevy_ecs::prelude::*;
 use bevy_log::{debug, error, info, warn};
 use mlua::{Lua, MultiValue, Table, Value};
 
-use exsolis_common::{AIR_ID, BlockId, BlockPos, ClientMessage, KeybindState, PlayerId, ServerMessage};
+use exsolis_common::{
+    AIR_ID, BlockId, BlockPos, ClientMessage, KeybindState, PlayerId, ServerMessage,
+};
 use fastpack;
 
 use crate::Player;
@@ -110,7 +112,7 @@ impl Plugin for ScriptingPlugin {
             )
             .add_message::<KeybindActionRequested>()
             // FIX: `drain_script_requests` writes `OutgoingPacket` (mod
-            // `api.send`/`broadcast`/`UiShow`/`UiHide` all go through it),
+            // `api.send`/`broadcast`/`UiMount`/`UiHide` all go through it),
             // but was only ordered `.after(run_on_tick)` — never anchored
             // to `net::GameplaySet`/`net::NetSet::Send`. `configure_sets`
             // in `net.rs` only chains `Receive -> GameplaySet -> Send`;
@@ -228,6 +230,24 @@ pub(crate) enum ScriptRequest {
     /// `api.get_block_entity(x, y, z)` -> the entity id, or nil.
     QueryBlockEntity {
         pos: BlockPos,
+    },
+    /// Mount/replace a reactive SDUI screen.
+    UiMount {
+        player_id: PlayerId,
+        id: String,
+        xml: String,
+        state: exsolis_common::UiValue,
+    },
+    /// Patch a mounted SDUI screen state.
+    UiPatch {
+        player_id: PlayerId,
+        id: String,
+        patches: Vec<exsolis_common::UiPatchOp>,
+    },
+    /// Hide a mounted SDUI screen.
+    UiHide {
+        player_id: PlayerId,
+        id: String,
     },
 }
 
@@ -545,7 +565,9 @@ fn install_api(lua: &Lua, outbox: Rc<RefCell<Vec<ScriptRequest>>>) -> mlua::Resu
             "stash_held",
             lua.create_function(move |_, player_id: Value| {
                 let player_id = pop_player_id(&mut std::iter::once(player_id))?;
-                outbox.borrow_mut().push(ScriptRequest::StashHeld { player_id });
+                outbox
+                    .borrow_mut()
+                    .push(ScriptRequest::StashHeld { player_id });
                 Ok(())
             })?,
         )?;
@@ -621,28 +643,7 @@ fn install_api(lua: &Lua, outbox: Rc<RefCell<Vec<ScriptRequest>>>) -> mlua::Resu
         })?,
     )?;
 
-    // --- api.render_xml(filename|template, data?) → expanded XML string --
-    // Loads `assets/xml/{filename}.xml` (same path rules as load_xml) and
-    // expands `{{path}}` / `v-if` / `v-for` against `data` (a plain table).
-    // Result is client-ready XML for `api.send(..., "ui_show", id, xml)`.
-    // If the first argument starts with `<`, it is treated as an inline
-    // template string instead of a file name.
-    api.set(
-        "render_xml",
-        lua.create_function(|_, (src, data): (String, Option<mlua::Value>)| {
-            let data = match data {
-                Some(v) => crate::ui_template::data_from_lua(&v)?,
-                None => crate::ui_template::DataValue::Nil,
-            };
-            let xml = if src.trim_start().starts_with('<') {
-                crate::ui_template::render(&src, &data)
-            } else {
-                crate::ui_template::render_file(&src, &data)
-            }
-            .map_err(|e| mlua::Error::RuntimeError(format!("render_xml: {e}")))?;
-            Ok(xml)
-        })?,
-    )?;
+    // render_xml removed: SDUI reactive migration (Lua UI API removed).
 
     // --- api.broadcast(kind, ...) : queue a message to every player ----
     {
@@ -759,17 +760,14 @@ fn install_api(lua: &Lua, outbox: Rc<RefCell<Vec<ScriptRequest>>>) -> mlua::Resu
             "give_block",
             lua.create_function(
                 move |lua, (player_id, name, count): (Value, String, Option<i64>)| {
-                    let player_id =
-                        pop_player_id(&mut std::iter::once(player_id))?;
+                    let player_id = pop_player_id(&mut std::iter::once(player_id))?;
                     let block: i32 = lua
                         .globals()
                         .get::<Table>("__block_ids")
                         .ok()
                         .and_then(|map| map.get(name.clone()).ok())
                         .ok_or_else(|| {
-                            mlua::Error::RuntimeError(format!(
-                                "give_block: unknown block '{name}'"
-                            ))
+                            mlua::Error::RuntimeError(format!("give_block: unknown block '{name}'"))
                         })?;
                     let amount = count.unwrap_or(64).clamp(1, 64 * 9) as u16;
                     outbox.borrow_mut().push(ScriptRequest::GiveBlock {
@@ -1401,6 +1399,7 @@ pub(crate) fn drain_script_requests(
     player_map: Res<crate::PlayerMap>,
     mut inventories: Query<&mut crate::Inventory>,
     mut hotbar_log: ResMut<crate::inventory_sync::HotbarSyncLog>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
 ) {
     apply_script_requests(
         runtime.take_requests(),
@@ -1415,6 +1414,7 @@ pub(crate) fn drain_script_requests(
         &player_map,
         &mut inventories,
         &mut hotbar_log,
+        &mut ui_state,
     );
 }
 
@@ -1437,6 +1437,7 @@ pub(crate) fn apply_script_requests(
     player_map: &crate::PlayerMap,
     inventories: &mut Query<&mut crate::Inventory>,
     hotbar_log: &mut crate::inventory_sync::HotbarSyncLog,
+    ui_state: &mut crate::ui_state::UiStateStore,
 ) {
     for req in requests {
         match req {
@@ -1512,8 +1513,7 @@ pub(crate) fn apply_script_requests(
                 };
                 let mut remaining = amount;
                 while remaining > 0 {
-                    let chunk =
-                        remaining.min(exsolis_common::inventory::MAX_STACK as u16) as u8;
+                    let chunk = remaining.min(exsolis_common::inventory::MAX_STACK as u16) as u8;
                     let fitted = chunk - inventory.add_item(block, chunk);
                     remaining -= fitted as u16;
                     if fitted < chunk {
@@ -1523,7 +1523,9 @@ pub(crate) fn apply_script_requests(
                         break;
                     }
                 }
-                info!("scripting: api.give_block: player {player_id} given block {block} x{amount}");
+                info!(
+                    "scripting: api.give_block: player {player_id} given block {block} x{amount}"
+                );
                 let inv = inventory.clone();
                 crate::inventory_sync::send_inventory_sync(
                     player_id,
@@ -1531,6 +1533,7 @@ pub(crate) fn apply_script_requests(
                     blocks,
                     &mut outgoing,
                     &mut *hotbar_log,
+                    ui_state,
                 );
             }
             ScriptRequest::StashHeld { player_id } => {
@@ -1551,6 +1554,7 @@ pub(crate) fn apply_script_requests(
                     blocks,
                     &mut outgoing,
                     &mut *hotbar_log,
+                    ui_state,
                 );
             }
             ScriptRequest::SpawnEntity {
@@ -1665,6 +1669,43 @@ pub(crate) fn apply_script_requests(
                     "scripting: block entity at {pos:?} is {:?}",
                     registry.at_block(pos)
                 );
+            }
+            ScriptRequest::UiMount {
+                player_id,
+                id,
+                xml,
+                state,
+            } => {
+                if xml.len() > exsolis_common::UI_MAX_XML_BYTES {
+                    warn!("scripting: ui_mount: xml too large for {id}");
+                    continue;
+                }
+                ui_state.mount(&mut outgoing, player_id, id, xml, state);
+            }
+            ScriptRequest::UiPatch {
+                player_id,
+                id,
+                patches,
+            } => {
+                // Apply patches to server state store; emit only when changed.
+                // We apply each patch; if screen missing, ignore.
+                for patch in patches {
+                    match patch {
+                        exsolis_common::UiPatchOp::Set { path, value } => {
+                            ui_state.set_path(&mut outgoing, player_id, &id, &path, value);
+                        }
+                        exsolis_common::UiPatchOp::Remove { path } => {
+                            ui_state.remove_path(&mut outgoing, player_id, &id, &path);
+                        }
+                        exsolis_common::UiPatchOp::Replace { state } => {
+                            ui_state.replace(&mut outgoing, player_id, &id, state);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ScriptRequest::UiHide { player_id, id } => {
+                ui_state.hide(&mut outgoing, player_id, &id);
             }
         }
     }
@@ -1791,38 +1832,10 @@ fn lua_value_to_json(
 /// crash waiting to happen. Extend this list as mods need more, same as
 /// `ClientMessage`/`ServerMessage` themselves get extended: append,
 /// don't renumber.
-fn build_server_message(kind: &str, args: &[LuaScalar]) -> Result<ServerMessage, String> {
+fn build_server_message(kind: &str, _args: &[LuaScalar]) -> Result<ServerMessage, String> {
     match kind {
-        // args: [ui_id, xml]
-        "ui_show" => {
-            let id = args
-                .first()
-                .and_then(LuaScalar::as_str)
-                .ok_or("ui_show: missing ui_id")?
-                .to_string();
-            let xml = args
-                .get(1)
-                .and_then(LuaScalar::as_str)
-                .ok_or("ui_show: missing xml")?
-                .to_string();
-            if xml.len() > exsolis_common::UI_MAX_XML_BYTES {
-                return Err(format!(
-                    "ui_show: xml too large ({} > {})",
-                    xml.len(),
-                    exsolis_common::UI_MAX_XML_BYTES
-                ));
-            }
-            Ok(ServerMessage::UiShow { id, xml })
-        }
-        // args: [ui_id]
-        "ui_hide" => {
-            let id = args
-                .first()
-                .and_then(LuaScalar::as_str)
-                .ok_or("ui_hide: missing ui_id")?
-                .to_string();
-            Ok(ServerMessage::UiHide { id })
-        }
+        "ui_show" => Err("ui_show removed; use server UI mount/patch".to_owned()),
+        "ui_hide" => Err("ui_hide removed; use server UI mount/patch".to_owned()),
         other => Err(format!("unknown message kind '{other}'")),
     }
 }
@@ -1860,7 +1873,10 @@ fn set_block_and_broadcast(
         if state.loaded.contains(&coord) {
             outgoing.write(OutgoingPacket::to(
                 player.0,
-                ServerMessage::BlockUpdate { pos, kind: kind.clone() },
+                ServerMessage::BlockUpdate {
+                    pos,
+                    kind: kind.clone(),
+                },
             ));
         }
     }

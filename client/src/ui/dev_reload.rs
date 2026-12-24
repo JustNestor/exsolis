@@ -1,5 +1,5 @@
 //! DEV-ONLY: load `assets/xml/ui.xml` straight off disk instead of waiting
-//! on a server `UiShow` packet, so a UI screen can be iterated on without a
+//! on a server `UiMount` packet, so a UI screen can be iterated on without a
 //! running server or a network round-trip.
 //!
 //! `#[cfg(debug_assertions)]`'d out of the module tree entirely in release

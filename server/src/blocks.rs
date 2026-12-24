@@ -88,7 +88,10 @@ impl Plugin for BlocksPlugin {
                     added += 1;
                 }
             }
-            bevy_log::info!("ServerBlocks: +{added} thaumcraft props from {}", tc.display());
+            bevy_log::info!(
+                "ServerBlocks: +{added} thaumcraft props from {}",
+                tc.display()
+            );
         }
         // Generic multiblock parts + layouts and items. Same generation
         // rule and same order as the client => same ids.
@@ -133,7 +136,9 @@ impl Plugin for BlocksPlugin {
             }
         }
         if parts + items + oparts > 0 {
-            bevy_log::info!("ServerBlocks: +{parts} multiblock parts, +{oparts} orientation parts, +{items} items");
+            bevy_log::info!(
+                "ServerBlocks: +{parts} multiblock parts, +{oparts} orientation parts, +{items} items"
+            );
         }
         app.insert_resource(ServerBlocks(registry));
         // Block animation sets (doors, beds, pistons). Same file the client
@@ -229,7 +234,10 @@ fn multiblock_parts(names: &[String]) -> Vec<(String, String, [i32; 3])> {
 
 fn scan_mc_block_names(pack_dir: &std::path::Path) -> Vec<String> {
     let mut names = Vec::new();
-    let dir = pack_dir.join("assets").join("minecraft").join("blockstates");
+    let dir = pack_dir
+        .join("assets")
+        .join("minecraft")
+        .join("blockstates");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return names;
     };
@@ -256,13 +264,62 @@ fn mc_flags(name: &str) -> (bool, bool) {
         return (false, true);
     }
     for key in [
-        "glass", "leaves", "ice", "slime", "honey", "sapling", "flower", "crop", "cross",
-        "torch", "rail", "ladder", "vine", "fern", "mushroom", "cactus", "sugar_cane",
-        "lily", "scaffolding", "lantern", "chain", "bars", "pane", "door", "trapdoor",
-        "fence", "wall", "sign", "banner", "grate", "bulb", "azalea", "allium", "tulip",
-        "daisy", "poppy", "dandelion", "orchid", "bluet", "cornflower", "roots", "sprouts",
-        "fungus", "wart", "melon_stem", "pumpkin_stem", "candle", "cake", "carpet",
-        "button", "lever", "hook", "plate", "snow", "carpet", "moss",
+        "glass",
+        "leaves",
+        "ice",
+        "slime",
+        "honey",
+        "sapling",
+        "flower",
+        "crop",
+        "cross",
+        "torch",
+        "rail",
+        "ladder",
+        "vine",
+        "fern",
+        "mushroom",
+        "cactus",
+        "sugar_cane",
+        "lily",
+        "scaffolding",
+        "lantern",
+        "chain",
+        "bars",
+        "pane",
+        "door",
+        "trapdoor",
+        "fence",
+        "wall",
+        "sign",
+        "banner",
+        "grate",
+        "bulb",
+        "azalea",
+        "allium",
+        "tulip",
+        "daisy",
+        "poppy",
+        "dandelion",
+        "orchid",
+        "bluet",
+        "cornflower",
+        "roots",
+        "sprouts",
+        "fungus",
+        "wart",
+        "melon_stem",
+        "pumpkin_stem",
+        "candle",
+        "cake",
+        "carpet",
+        "button",
+        "lever",
+        "hook",
+        "plate",
+        "snow",
+        "carpet",
+        "moss",
     ] {
         if b.contains(key) {
             return (true, true);

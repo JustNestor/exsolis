@@ -299,9 +299,7 @@ fn strip_unsupported_animation_channels(glb: &[u8]) -> Result<Vec<u8>, String> {
     else {
         return Err("no JSON chunk".into());
     };
-    let Some(&(_, bin_header, bin_len)) = offsets
-        .iter()
-        .find(|(kind, _, _)| *kind == 0x004E4942)
+    let Some(&(_, bin_header, bin_len)) = offsets.iter().find(|(kind, _, _)| *kind == 0x004E4942)
     else {
         return Err("no BIN chunk".into());
     };
@@ -764,10 +762,7 @@ pub(crate) fn load_gltf_primitive(
     use crate::gltf_utils::vertex_attributes::VertexAttributeValues as Values;
 
     // Buffer data as plain byte slices — the converter's accessor shape.
-    let raw: Vec<Vec<u8>> = buffers
-        .iter()
-        .map(|b| b.0.clone())
-        .collect();
+    let raw: Vec<Vec<u8>> = buffers.iter().map(|b| b.0.clone()).collect();
 
     // Convert each attribute through the production decoder. Unknown or
     // unsupported variants fall back to the engine defaults below, matching
@@ -785,13 +780,7 @@ pub(crate) fn load_gltf_primitive(
             // inverse(bind_world)`. The +Z-forward -> -Z-forward flip happens
             // once, at the instance level (`entities::MODEL_YAW_OFFSET`),
             // not inside vertex data.
-            match convert_attribute(
-                gltf::Semantic::Positions,
-                accessor,
-                &raw,
-                &custom,
-                false,
-            ) {
+            match convert_attribute(gltf::Semantic::Positions, accessor, &raw, &custom, false) {
                 Err(e) => Err(format!("POSITION conversion failed: {e}")),
                 Ok((_, Values::Float32x3(v))) => Ok(v),
                 Ok((_, other)) => Err(format!(
@@ -2024,14 +2013,13 @@ mod tests {
     /// cannot come back silently.
     #[test]
     fn girl_glb_strip_primitives_triangulate() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../assets/models/girl.glb");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/models/girl.glb");
         let bytes = std::fs::read(&path).expect("girl.glb missing");
         // The importer only understands PNG/JPEG and girl.glb's texture is
         // WebP, so normalise first (same pass the server runs).
         let bytes = normalize_model_bytes("girl.glb", &bytes);
-        let (document, buffers, _images) =
-            gltf::import_slice(&bytes).expect("girl.glb parse");
+        let (document, buffers, _images) = gltf::import_slice(&bytes).expect("girl.glb parse");
 
         let mut prims = 0usize;
         let mut tris = 0usize;
@@ -2067,7 +2055,10 @@ mod tests {
         assert_eq!(prims, 795, "girl.glb primitive count");
         assert_eq!(verts, 19_080, "girl.glb vertex count");
         // 12 real triangles per 24-vertex box.
-        assert_eq!(tris, 9_540, "girl.glb triangle count after strip conversion");
+        assert_eq!(
+            tris, 9_540,
+            "girl.glb triangle count after strip conversion"
+        );
     }
 
     #[test]
@@ -2084,14 +2075,12 @@ mod tests {
                 return;
             };
             let bytes = normalize_model_bytes(name, &bytes);
-            let (document, buffers, _images) =
-                gltf::import_slice(&bytes).expect("glb parse");
+            let (document, buffers, _images) = gltf::import_slice(&bytes).expect("glb parse");
             let mut prims = 0usize;
             let mut tris = 0usize;
             for mesh in document.meshes() {
                 for prim in mesh.primitives() {
-                    let loaded =
-                        load_gltf_primitive(&prim, &buffers).expect("primitive decode");
+                    let loaded = load_gltf_primitive(&prim, &buffers).expect("primitive decode");
                     prims += 1;
                     tris += loaded.indices.len() / 3;
                 }
@@ -2114,9 +2103,11 @@ mod tests {
     fn triangle_strip_restart_windows_are_dropped() {
         // Blockbench's strip restart: `3,3,4` and `4,4,5` are zero-area
         // triangles used to break the run. They must not reach the GPU.
-        let out =
-            to_triangle_list(gltf::mesh::Mode::TriangleStrip, vec![0, 1, 2, 3, 3, 4, 4, 5, 6, 7])
-                .unwrap();
+        let out = to_triangle_list(
+            gltf::mesh::Mode::TriangleStrip,
+            vec![0, 1, 2, 3, 3, 4, 4, 5, 6, 7],
+        )
+        .unwrap();
         for t in out.chunks_exact(3) {
             assert!(
                 t[0] != t[1] && t[1] != t[2] && t[0] != t[2],
@@ -2184,7 +2175,10 @@ mod tests {
             "the node-driven channels must still be decoded"
         );
         let clips = asset.skeleton.as_ref().unwrap().clips.len();
-        assert_eq!(clips, 1, "the animation must survive with its node channels");
+        assert_eq!(
+            clips, 1,
+            "the animation must survive with its node channels"
+        );
         for clip in &asset.skeleton.as_ref().unwrap().clips {
             assert!(
                 !clip.channels.is_empty(),
@@ -2198,8 +2192,8 @@ mod tests {
     fn a_model_without_pointer_channels_is_left_byte_identical() {
         // The sanitizer must be a no-op on the common path, otherwise every
         // hot-reload rewrites bytes and invalidates the freshness check.
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../assets/models/duck.glb");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/models/duck.glb");
         let bytes = std::fs::read(&path).expect("duck.glb");
         let sanitized = strip_unsupported_animation_channels(&bytes).expect("sanitize");
         assert_eq!(
@@ -2269,7 +2263,8 @@ mod tests {
     }
 
     #[test]
-    fn gltf_gpu_material_layout() {        // Must match the GLSL GltfMaterial struct under std430 exactly:
+    fn gltf_gpu_material_layout() {
+        // Must match the GLSL GltfMaterial struct under std430 exactly:
         // vec4s first, then scalars — no implicit padding, stride 80.
         use std::mem::{offset_of, size_of};
         assert_eq!(size_of::<GltfGpuMaterial>(), 80);
@@ -2356,7 +2351,8 @@ mod tests {
                 .sum();
             assert_eq!(got_verts, src_verts, "{model}: vertex count");
             assert_eq!(
-                got_indices / 3, src_triangles,
+                got_indices / 3,
+                src_triangles,
                 "{model}: triangle count — geometry lost or duplicated in triangulation"
             );
 

@@ -46,10 +46,7 @@ impl Plugin for ChunksPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ChunkWorld>()
             .init_resource::<GenerationTasks>()
-            .add_systems(
-                Startup,
-                init_world_gen.in_set(net::GameplaySet),
-            )
+            .add_systems(Startup, init_world_gen.in_set(net::GameplaySet))
             .add_systems(
                 Update,
                 (

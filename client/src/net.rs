@@ -169,6 +169,9 @@ pub fn is_loopback_id(id: &str) -> bool {
 fn is_spoofed_loopback(msg: &ServerMessage) -> bool {
     matches!(
         msg,
-        ServerMessage::UiShow { id, .. } | ServerMessage::UiHide { id } if is_loopback_id(id)
+        ServerMessage::UiMount { id, .. }
+            | ServerMessage::UiPatch { id, .. }
+            | ServerMessage::UiHide { id }
+            if is_loopback_id(id)
     )
 }

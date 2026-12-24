@@ -25,7 +25,9 @@ use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
 
-use exsolis_common::{PlayerId, ServerMessage, UI_DRAG_MAX_ID_LEN, UI_MAX_ACTION_LEN, UI_MAX_ID_LEN, UI_MAX_OPEN};
+use exsolis_common::{
+    PlayerId, ServerMessage, UI_DRAG_MAX_ID_LEN, UI_MAX_ACTION_LEN, UI_MAX_ID_LEN, UI_MAX_OPEN,
+};
 
 use crate::Inventory;
 use crate::blocks::ServerBlocks;
@@ -38,8 +40,9 @@ impl Plugin for UiPlugin {
         app.add_message::<UiActionRequested>()
             .add_message::<UiDragRequested>()
             .init_resource::<OpenScreens>()
+            .init_resource::<crate::ui_state::UiStateStore>()
             .add_systems(Update, dispatch_ui_packets.in_set(GameplaySet))
-            // Needs to observe this frame's `UiShow`/`UiHide` traffic
+            // Needs to observe this frame's `UiMount`/`UiHide` traffic
             // (queued by scripting's `drain_script_requests`) before
             // `net::flush_outgoing` drains the same queue. See the fix in
             // `scripting.rs::ScriptingPlugin` — `drain_script_requests` is
@@ -55,54 +58,62 @@ impl Plugin for UiPlugin {
     }
 }
 
-/// Render `assets/xml/hud.xml` for one player and mount it as the
-/// non-modal `hud` screen. Called by the inventory wire-sync path only
-/// when the hotbar actually changed; presentation belongs here in the UI
-/// module, not in the protocol/inventory state module.
-pub(crate) fn send_hud(
+const HUD_XML: &str = include_str!("../../assets/xml/hud.xml");
+
+/// Mount HUD once and patch only changed state on hotbar/selection changes.
+pub(crate) fn sync_hud(
     player_id: PlayerId,
     inventory: &Inventory,
     blocks: &ServerBlocks,
     outgoing: &mut MessageWriter<OutgoingPacket>,
+    ui_state: &mut crate::ui_state::UiStateStore,
 ) {
-    use crate::ui_template::DataValue;
-    use std::collections::HashMap;
+    let state = hud_state(inventory, blocks);
+    if ui_state.is_open(player_id, "hud") {
+        ui_state.patch_object(outgoing, player_id, "hud", state);
+    } else {
+        ui_state.mount(outgoing, player_id, "hud", HUD_XML, state);
+    }
+}
+
+pub(crate) fn hud_state(inventory: &Inventory, blocks: &ServerBlocks) -> exsolis_common::UiValue {
+    use exsolis_common::UiValue;
+    use std::collections::BTreeMap;
     let selected = inventory.selected_index() as usize;
-    let mut cells = Vec::with_capacity(exsolis_common::HOTBAR_SIZE);
+    let mut slots = Vec::with_capacity(exsolis_common::HOTBAR_SIZE);
     for (i, slot) in inventory.hotbar().iter().enumerate() {
-        let mut cell = HashMap::new();
+        let mut cell = BTreeMap::new();
         let is_selected = i == selected;
+        cell.insert("index".to_string(), UiValue::from(i as i64));
         cell.insert(
             "bg".to_string(),
-            DataValue::Str(if is_selected { "#c8c8c8".into() } else { "#222222cc".into() }),
+            UiValue::from(if is_selected { "#c8c8c8" } else { "#222222cc" }),
         );
         cell.insert(
             "border".to_string(),
-            DataValue::Str(if is_selected { "#ffffff".into() } else { "#555555".into() }),
+            UiValue::from(if is_selected { "#ffffff" } else { "#555555" }),
         );
         if let Some(s) = slot {
             if let Some(def) = blocks.0.def(s.item) {
                 let prefix = if def.placeable { "block#" } else { "item#" };
                 cell.insert(
                     "img".to_string(),
-                    DataValue::Str(format!("{prefix}{}", def.name)),
+                    UiValue::from(format!("{prefix}{}", def.name)),
                 );
-                cell.insert("count".to_string(), DataValue::Int(s.amount as i64));
+                cell.insert("count".to_string(), UiValue::from(s.amount));
+            } else {
+                cell.insert("img".to_string(), UiValue::Null);
+                cell.insert("count".to_string(), UiValue::Null);
             }
+        } else {
+            cell.insert("img".to_string(), UiValue::Null);
+            cell.insert("count".to_string(), UiValue::Null);
         }
-        cells.push(DataValue::Map(cell));
+        slots.push(UiValue::Map(cell));
     }
-    let mut root = HashMap::new();
-    root.insert("slots".to_string(), DataValue::Array(cells));
-    match crate::ui_template::render_file("hud", &DataValue::Map(root)) {
-        Ok(xml) => {
-            outgoing.write(OutgoingPacket::to(
-                player_id,
-                ServerMessage::UiShow { id: "hud".to_string(), xml },
-            ));
-        }
-        Err(e) => warn!("[hud] render failed for player {player_id}: {e}"),
-    }
+    let mut root = BTreeMap::new();
+    root.insert("slots".to_string(), UiValue::Array(slots));
+    UiValue::Map(root)
 }
 
 /// A validated `UiAction`, ready for a mod's `on("ui_action", ...)`
@@ -138,7 +149,7 @@ pub struct UiDragRequested {
 }
 
 /// Which `ui_id`s the server believes are open for which players, purely
-/// from watching outbound `UiShow`/`UiHide` traffic (see
+/// from watching outbound `UiMount`/`UiHide` traffic (see
 /// `track_open_screens`). This is bookkeeping, not authority over what a
 /// mod is allowed to show — it exists only so `dispatch_ui_packets` can
 /// reject a `UiAction`/`UiDrag` for a screen the server never told this
@@ -161,7 +172,7 @@ impl OpenScreens {
         let set = self.open.entry(player_id).or_default();
         if set.len() >= UI_MAX_OPEN && !set.contains(ui_id) {
             // Same cap the client enforces on itself (`UiManager::show`);
-            // mirroring it here means a mod that leaks `UiShow`s without
+            // mirroring it here means a mod that leaks `UiMount`s without
             // matching `UiHide`s can't grow this unboundedly for a
             // long-connected player. The client would already be
             // rejecting the (UI_MAX_OPEN + 1)th screen on its own side,
@@ -185,7 +196,7 @@ impl OpenScreens {
     }
 }
 
-/// Watches outgoing `UiShow`/`UiHide` (however they were queued — a mod's
+/// Watches outgoing `UiMount`/`UiHide` (however they were queued — a mod's
 /// `api.send`, a future non-mod system, anything going through
 /// `OutgoingPacket`) so `OpenScreens` stays truthful without every call
 /// site that shows UI having to remember to also update it. `OutgoingPacket`
@@ -198,6 +209,7 @@ impl OpenScreens {
 fn track_open_screens(
     mut outgoing: MessageReader<crate::net::OutgoingPacket>,
     mut screens: ResMut<OpenScreens>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
     mut disconnects: MessageReader<crate::events::PlayerLeaved>,
 ) {
     use crate::net::{Payload, SendTarget};
@@ -208,8 +220,9 @@ fn track_open_screens(
             continue;
         };
         let (id, opening) = match msg {
-            ServerMessage::UiShow { id, .. } => (id, true),
+            ServerMessage::UiMount { id, .. } => (id, true),
             ServerMessage::UiHide { id } => (id, false),
+            ServerMessage::UiPatch { .. } => continue,
             _ => continue,
         };
         match packet.target {
@@ -220,14 +233,10 @@ fn track_open_screens(
                     screens.mark_closed(player_id, id);
                 }
             }
-            // Broadcast UiShow/UiHide would need every connected player_id
-            // to update per-player bookkeeping; not needed yet since every
-            // UiShow call site so far targets one player (a screen is
-            // inherently per-viewer). If a mod ever wants a broadcast
-            // UiShow, extend this arm alongside it.
+            // Broadcast UiMount/UiHide would need every connected player_id.
             SendTarget::All | SendTarget::AllExcept(_) => {
                 warn!(
-                    "ui: broadcast UiShow/UiHide isn't tracked by OpenScreens yet, \
+                    "ui: broadcast UiMount/UiHide isn't tracked by OpenScreens yet, \
                      UiAction/UiDrag validation may reject it incorrectly"
                 );
             }
@@ -236,6 +245,7 @@ fn track_open_screens(
 
     for leave in disconnects.read() {
         screens.clear_player(leave.0);
+        ui_state.clear_player(leave.0);
     }
 }
 
@@ -339,7 +349,7 @@ pub(crate) fn dispatch_ui_packets(
 
 /// Shared by both match arms: length check + "is this screen actually
 /// open for this player" per `OpenScreens`. A `ui_id` a mod never sent
-/// this player a `UiShow` for is either a stale client (they had it open,
+/// this player a `UiMount` for is either a stale client (they had it open,
 /// server since hid it — a race, not an attack) or a forged packet; either
 /// way there's no mod-side state for it to act on, so it's dropped before
 /// ever reaching Lua.

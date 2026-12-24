@@ -207,48 +207,71 @@ impl<'a> VertexAttributeIter<'a> {
     }
 
     /// Materializes values for any supported format of vertex attribute
-    fn into_any_values(self, convert_coordinates: bool) -> Result<VertexAttributeValues, AccessFailed> {
+    fn into_any_values(
+        self,
+        convert_coordinates: bool,
+    ) -> Result<VertexAttributeValues, AccessFailed> {
         match self {
             VertexAttributeIter::F32(it) => Ok(VertexAttributeValues::Float32(it.collect())),
             VertexAttributeIter::U32(it) => Ok(VertexAttributeValues::Uint32(it.collect())),
             VertexAttributeIter::F32x2(it) => Ok(VertexAttributeValues::Float32x2(it.collect())),
             VertexAttributeIter::U32x2(it) => Ok(VertexAttributeValues::Uint32x2(it.collect())),
             VertexAttributeIter::F32x3(it) => Ok(if convert_coordinates {
-                VertexAttributeValues::Float32x3(it.map(ConvertCoordinates::convert_coordinates).collect())
+                VertexAttributeValues::Float32x3(
+                    it.map(ConvertCoordinates::convert_coordinates).collect(),
+                )
             } else {
                 VertexAttributeValues::Float32x3(it.collect())
             }),
             VertexAttributeIter::U32x3(it) => Ok(VertexAttributeValues::Uint32x3(it.collect())),
             VertexAttributeIter::F32x4(it) => Ok(if convert_coordinates {
-                VertexAttributeValues::Float32x4(it.map(ConvertCoordinates::convert_coordinates).collect())
+                VertexAttributeValues::Float32x4(
+                    it.map(ConvertCoordinates::convert_coordinates).collect(),
+                )
             } else {
                 VertexAttributeValues::Float32x4(it.collect())
             }),
             VertexAttributeIter::U32x4(it) => Ok(VertexAttributeValues::Uint32x4(it.collect())),
-            VertexAttributeIter::S16x2(it, n) => {
-                Ok(n.apply_either(it.collect(), VertexAttributeValues::Snorm16x2, VertexAttributeValues::Sint16x2))
-            }
-            VertexAttributeIter::U16x2(it, n) => {
-                Ok(n.apply_either(it.collect(), VertexAttributeValues::Unorm16x2, VertexAttributeValues::Uint16x2))
-            }
-            VertexAttributeIter::S16x4(it, n) => {
-                Ok(n.apply_either(it.collect(), VertexAttributeValues::Snorm16x4, VertexAttributeValues::Sint16x4))
-            }
-            VertexAttributeIter::U16x4(it, n) => {
-                Ok(n.apply_either(it.collect(), VertexAttributeValues::Unorm16x4, VertexAttributeValues::Uint16x4))
-            }
-            VertexAttributeIter::S8x2(it, n) => {
-                Ok(n.apply_either(it.collect(), VertexAttributeValues::Snorm8x2, VertexAttributeValues::Sint8x2))
-            }
-            VertexAttributeIter::U8x2(it, n) => {
-                Ok(n.apply_either(it.collect(), VertexAttributeValues::Unorm8x2, VertexAttributeValues::Uint8x2))
-            }
-            VertexAttributeIter::S8x4(it, n) => {
-                Ok(n.apply_either(it.collect(), VertexAttributeValues::Snorm8x4, VertexAttributeValues::Sint8x4))
-            }
-            VertexAttributeIter::U8x4(it, n) => {
-                Ok(n.apply_either(it.collect(), VertexAttributeValues::Unorm8x4, VertexAttributeValues::Uint8x4))
-            }
+            VertexAttributeIter::S16x2(it, n) => Ok(n.apply_either(
+                it.collect(),
+                VertexAttributeValues::Snorm16x2,
+                VertexAttributeValues::Sint16x2,
+            )),
+            VertexAttributeIter::U16x2(it, n) => Ok(n.apply_either(
+                it.collect(),
+                VertexAttributeValues::Unorm16x2,
+                VertexAttributeValues::Uint16x2,
+            )),
+            VertexAttributeIter::S16x4(it, n) => Ok(n.apply_either(
+                it.collect(),
+                VertexAttributeValues::Snorm16x4,
+                VertexAttributeValues::Sint16x4,
+            )),
+            VertexAttributeIter::U16x4(it, n) => Ok(n.apply_either(
+                it.collect(),
+                VertexAttributeValues::Unorm16x4,
+                VertexAttributeValues::Uint16x4,
+            )),
+            VertexAttributeIter::S8x2(it, n) => Ok(n.apply_either(
+                it.collect(),
+                VertexAttributeValues::Snorm8x2,
+                VertexAttributeValues::Sint8x2,
+            )),
+            VertexAttributeIter::U8x2(it, n) => Ok(n.apply_either(
+                it.collect(),
+                VertexAttributeValues::Unorm8x2,
+                VertexAttributeValues::Uint8x2,
+            )),
+            VertexAttributeIter::S8x4(it, n) => Ok(n.apply_either(
+                it.collect(),
+                VertexAttributeValues::Snorm8x4,
+                VertexAttributeValues::Sint8x4,
+            )),
+            VertexAttributeIter::U8x4(it, n) => Ok(n.apply_either(
+                it.collect(),
+                VertexAttributeValues::Unorm8x4,
+                VertexAttributeValues::Uint8x4,
+            )),
             _ => Err(AccessFailed::UnsupportedFormat),
         }
     }
@@ -256,21 +279,21 @@ impl<'a> VertexAttributeIter<'a> {
     /// Materializes RGBA values, converting compatible formats to Float32x4
     fn into_rgba_values(self) -> Result<VertexAttributeValues, AccessFailed> {
         match self {
-            VertexAttributeIter::U8x3(it, Normalization(true)) => Ok(VertexAttributeValues::Float32x4(
-                ReadColors::RgbU8(it).into_rgba_f32().collect(),
-            )),
-            VertexAttributeIter::U16x3(it, Normalization(true)) => Ok(VertexAttributeValues::Float32x4(
-                ReadColors::RgbU16(it).into_rgba_f32().collect(),
-            )),
+            VertexAttributeIter::U8x3(it, Normalization(true)) => Ok(
+                VertexAttributeValues::Float32x4(ReadColors::RgbU8(it).into_rgba_f32().collect()),
+            ),
+            VertexAttributeIter::U16x3(it, Normalization(true)) => Ok(
+                VertexAttributeValues::Float32x4(ReadColors::RgbU16(it).into_rgba_f32().collect()),
+            ),
             VertexAttributeIter::F32x3(it) => Ok(VertexAttributeValues::Float32x4(
                 ReadColors::RgbF32(it).into_rgba_f32().collect(),
             )),
-            VertexAttributeIter::U8x4(it, Normalization(true)) => Ok(VertexAttributeValues::Float32x4(
-                ReadColors::RgbaU8(it).into_rgba_f32().collect(),
-            )),
-            VertexAttributeIter::U16x4(it, Normalization(true)) => Ok(VertexAttributeValues::Float32x4(
-                ReadColors::RgbaU16(it).into_rgba_f32().collect(),
-            )),
+            VertexAttributeIter::U8x4(it, Normalization(true)) => Ok(
+                VertexAttributeValues::Float32x4(ReadColors::RgbaU8(it).into_rgba_f32().collect()),
+            ),
+            VertexAttributeIter::U16x4(it, Normalization(true)) => Ok(
+                VertexAttributeValues::Float32x4(ReadColors::RgbaU16(it).into_rgba_f32().collect()),
+            ),
             s => s.into_any_values(false),
         }
     }
@@ -278,9 +301,9 @@ impl<'a> VertexAttributeIter<'a> {
     /// Materializes joint index values, converting compatible formats to Uint16x4
     fn into_joint_index_values(self) -> Result<VertexAttributeValues, AccessFailed> {
         match self {
-            VertexAttributeIter::U8x4(it, Normalization(false)) => {
-                Ok(VertexAttributeValues::Uint16x4(ReadJoints::U8(it).into_u16().collect()))
-            }
+            VertexAttributeIter::U8x4(it, Normalization(false)) => Ok(
+                VertexAttributeValues::Uint16x4(ReadJoints::U8(it).into_u16().collect()),
+            ),
             s => s.into_any_values(false),
         }
     }
@@ -288,12 +311,12 @@ impl<'a> VertexAttributeIter<'a> {
     /// Materializes joint weight values, converting compatible formats to Float32x4
     fn into_joint_weight_values(self) -> Result<VertexAttributeValues, AccessFailed> {
         match self {
-            VertexAttributeIter::U8x4(it, Normalization(true)) => {
-                Ok(VertexAttributeValues::Float32x4(ReadWeights::U8(it).into_f32().collect()))
-            }
-            VertexAttributeIter::U16x4(it, Normalization(true)) => {
-                Ok(VertexAttributeValues::Float32x4(ReadWeights::U16(it).into_f32().collect()))
-            }
+            VertexAttributeIter::U8x4(it, Normalization(true)) => Ok(
+                VertexAttributeValues::Float32x4(ReadWeights::U8(it).into_f32().collect()),
+            ),
+            VertexAttributeIter::U16x4(it, Normalization(true)) => Ok(
+                VertexAttributeValues::Float32x4(ReadWeights::U16(it).into_f32().collect()),
+            ),
             s => s.into_any_values(false),
         }
     }
@@ -301,12 +324,12 @@ impl<'a> VertexAttributeIter<'a> {
     /// Materializes texture coordinate values, converting compatible formats to Float32x2
     fn into_tex_coord_values(self) -> Result<VertexAttributeValues, AccessFailed> {
         match self {
-            VertexAttributeIter::U8x2(it, Normalization(true)) => Ok(VertexAttributeValues::Float32x2(
-                ReadTexCoords::U8(it).into_f32().collect(),
-            )),
-            VertexAttributeIter::U16x2(it, Normalization(true)) => Ok(VertexAttributeValues::Float32x2(
-                ReadTexCoords::U16(it).into_f32().collect(),
-            )),
+            VertexAttributeIter::U8x2(it, Normalization(true)) => Ok(
+                VertexAttributeValues::Float32x2(ReadTexCoords::U8(it).into_f32().collect()),
+            ),
+            VertexAttributeIter::U16x2(it, Normalization(true)) => Ok(
+                VertexAttributeValues::Float32x2(ReadTexCoords::U16(it).into_f32().collect()),
+            ),
             s => s.into_any_values(false),
         }
     }
@@ -416,14 +439,46 @@ pub struct EngineVertexAttribute {
 }
 
 impl EngineVertexAttribute {
-    pub const POSITION: Self = Self { name: "Position", format: VertexFormat::Float32x3, offset: 0 };
-    pub const NORMAL: Self = Self { name: "Normal", format: VertexFormat::Float32x3, offset: 0 };
-    pub const TANGENT: Self = Self { name: "Tangent", format: VertexFormat::Float32x4, offset: 0 };
-    pub const UV_0: Self = Self { name: "UV_0", format: VertexFormat::Float32x2, offset: 0 };
-    pub const UV_1: Self = Self { name: "UV_1", format: VertexFormat::Float32x2, offset: 0 };
-    pub const COLOR: Self = Self { name: "Color", format: VertexFormat::Float32x4, offset: 0 };
-    pub const JOINT_INDEX: Self = Self { name: "JointIndex", format: VertexFormat::Uint16x4, offset: 0 };
-    pub const JOINT_WEIGHT: Self = Self { name: "JointWeight", format: VertexFormat::Float32x4, offset: 0 };
+    pub const POSITION: Self = Self {
+        name: "Position",
+        format: VertexFormat::Float32x3,
+        offset: 0,
+    };
+    pub const NORMAL: Self = Self {
+        name: "Normal",
+        format: VertexFormat::Float32x3,
+        offset: 0,
+    };
+    pub const TANGENT: Self = Self {
+        name: "Tangent",
+        format: VertexFormat::Float32x4,
+        offset: 0,
+    };
+    pub const UV_0: Self = Self {
+        name: "UV_0",
+        format: VertexFormat::Float32x2,
+        offset: 0,
+    };
+    pub const UV_1: Self = Self {
+        name: "UV_1",
+        format: VertexFormat::Float32x2,
+        offset: 0,
+    };
+    pub const COLOR: Self = Self {
+        name: "Color",
+        format: VertexFormat::Float32x4,
+        offset: 0,
+    };
+    pub const JOINT_INDEX: Self = Self {
+        name: "JointIndex",
+        format: VertexFormat::Uint16x4,
+        offset: 0,
+    };
+    pub const JOINT_WEIGHT: Self = Self {
+        name: "JointWeight",
+        format: VertexFormat::Float32x4,
+        offset: 0,
+    };
 }
 
 /// Map glTF vertex attributes into their engine format, optionally
@@ -451,7 +506,9 @@ pub fn convert_attribute(
             ConversionMode::Any,
             convert_coordinates,
         )),
-        gltf::Semantic::Colors(0) => Some((EngineVertexAttribute::COLOR, ConversionMode::Rgba, false)),
+        gltf::Semantic::Colors(0) => {
+            Some((EngineVertexAttribute::COLOR, ConversionMode::Rgba, false))
+        }
         gltf::Semantic::TexCoords(0) => {
             Some((EngineVertexAttribute::UV_0, ConversionMode::TexCoord, false))
         }

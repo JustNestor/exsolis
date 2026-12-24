@@ -52,7 +52,9 @@ pub(super) const WORLD_TAG_BYTES: u64 = 16;
 
 const _: () = assert!(CHUNK_SIZE % 2 == 0, "voxels are packed two per word");
 const _: () = assert!(
-    WORLD_WINDOW_CELLS[0] % 2 == 0 && WORLD_WINDOW_CELLS[1] % 2 == 0 && WORLD_WINDOW_CELLS[2] % 2 == 0
+    WORLD_WINDOW_CELLS[0] % 2 == 0
+        && WORLD_WINDOW_CELLS[1] % 2 == 0
+        && WORLD_WINDOW_CELLS[2] % 2 == 0
 );
 
 /// Voxel flag bits, shifted into bits 8..11 of the packed u16. Mirrored by
@@ -187,7 +189,8 @@ fn pack_chunk(
         for z in 0..CHUNK_SIZE {
             for x in 0..CHUNK_SIZE {
                 let voxel = (y * CHUNK_SIZE + z) * CHUNK_SIZE + x;
-                words[voxel / 2] |= u32::from(pack_block(chunk.get(x, y, z), registry, baked)) << ((voxel % 2) * 16);
+                words[voxel / 2] |= u32::from(pack_block(chunk.get(x, y, z), registry, baked))
+                    << ((voxel % 2) * 16);
             }
         }
     }
@@ -255,7 +258,13 @@ pub(super) fn update_world_window(
                 match loaded {
                     Some((entity, tick)) => {
                         if window.mirror[cell] != CellState::Loaded(coord, tick) {
-                            jobs.push(((coord - anchor).length_squared(), cell, coord, entity, tick));
+                            jobs.push((
+                                (coord - anchor).length_squared(),
+                                cell,
+                                coord,
+                                entity,
+                                tick,
+                            ));
                         }
                     }
                     None => {

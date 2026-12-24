@@ -250,11 +250,23 @@ mod tests {
         let mut inv = Inventory::new();
         inv.add_item(7, 32);
         assert!(inv.click(0, false));
-        assert_eq!(inv.held(), Some(Slot { item: 7, amount: 32 }));
+        assert_eq!(
+            inv.held(),
+            Some(Slot {
+                item: 7,
+                amount: 32
+            })
+        );
         assert!(inv.slots()[0].is_none());
         assert!(inv.click(5, false));
         assert_eq!(inv.held(), None);
-        assert_eq!(inv.slots()[5], Some(Slot { item: 7, amount: 32 }));
+        assert_eq!(
+            inv.slots()[5],
+            Some(Slot {
+                item: 7,
+                amount: 32
+            })
+        );
     }
 
     #[test]
@@ -277,8 +289,20 @@ mod tests {
         // Pick up the dirt (slot 1), swap with stone (slot 0).
         assert!(inv.click(1, false));
         assert!(inv.click(0, false));
-        assert_eq!(inv.slots()[0], Some(Slot { item: 3, amount: 10 }));
-        assert_eq!(inv.held(), Some(Slot { item: 7, amount: 64 }));
+        assert_eq!(
+            inv.slots()[0],
+            Some(Slot {
+                item: 3,
+                amount: 10
+            })
+        );
+        assert_eq!(
+            inv.held(),
+            Some(Slot {
+                item: 7,
+                amount: 64
+            })
+        );
         // Right-click different stack: no-op.
         assert!(!inv.click(0, true));
     }

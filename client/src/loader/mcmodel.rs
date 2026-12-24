@@ -117,10 +117,10 @@ impl McPack {
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-            let json: Value =
-                serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("read {}: {e}", path.display()))?;
+            let json: Value = serde_json::from_str(&text)
+                .map_err(|e| format!("parse {}: {e}", path.display()))?;
             blockstates.insert(name, json);
         }
 
@@ -183,7 +183,10 @@ impl McPack {
                             .unwrap_or(1)
                             .max(1) as u32;
                         let mut frames = Vec::new();
-                        if let Some(list) = anim.and_then(|a| a.get("frames")).and_then(|v| v.as_array()) {
+                        if let Some(list) = anim
+                            .and_then(|a| a.get("frames"))
+                            .and_then(|v| v.as_array())
+                        {
                             for f in list {
                                 if let Some(i) = f.as_u64() {
                                     frames.push(i as u32);
@@ -254,7 +257,12 @@ impl McPack {
     /// to nothing.
     pub fn item_icons(&self) -> HashMap<String, String> {
         let mut out = HashMap::new();
-        let dir = self.root.join("assets").join(&self.namespace).join("models").join("item");
+        let dir = self
+            .root
+            .join("assets")
+            .join(&self.namespace)
+            .join("models")
+            .join("item");
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return out;
         };
@@ -399,7 +407,10 @@ impl McPack {
         bases.sort();
         for base in bases {
             let part = if base.ends_with("_door") {
-                Some((format!("{base}_top"), vec![("half".to_string(), "upper".to_string())]))
+                Some((
+                    format!("{base}_top"),
+                    vec![("half".to_string(), "upper".to_string())],
+                ))
             } else if base.ends_with("_bed") {
                 Some((
                     format!("{base}_head"),
@@ -472,9 +483,7 @@ impl McPack {
         let bs = self.blockstates.get(block)?;
         // Variants: default key is "" or the first single-condition key.
         if let Some(variants) = bs.get("variants").and_then(|v| v.as_object()) {
-            let entry = variants
-                .get("")
-                .or_else(|| variants.values().next())?;
+            let entry = variants.get("").or_else(|| variants.values().next())?;
             let model_ref = pick_model_ref(entry)?;
             return self.bake_model_ref(block, &model_ref, report).or_else(|| {
                 report.blocks_fallback += 1;
@@ -619,7 +628,11 @@ impl McPack {
                 if let Some(rot) = &el.rotation {
                     // Element rotation (e.g. cross-template 45° planes).
                     // `rescale` is ignored: negligible at voxel scale.
-                    let origin = [rot.origin[0] / 16.0, rot.origin[1] / 16.0, rot.origin[2] / 16.0];
+                    let origin = [
+                        rot.origin[0] / 16.0,
+                        rot.origin[1] / 16.0,
+                        rot.origin[2] / 16.0,
+                    ];
                     for c in q.corners.iter_mut() {
                         *c = rotate_point(*c, origin, rot.axis, rot.angle);
                     }
@@ -642,12 +655,7 @@ impl McPack {
     }
 
     /// Walk `parent` chains, merging child-over-parent textures/elements.
-    fn resolve_model(
-        &self,
-        name: &str,
-        report: &mut LoadReport,
-        block: &str,
-    ) -> Option<ModelDef> {
+    fn resolve_model(&self, name: &str, report: &mut LoadReport, block: &str) -> Option<ModelDef> {
         let mut chain: Vec<&Value> = Vec::new();
         let mut current = name.to_string();
         for _ in 0..16 {
@@ -656,12 +664,10 @@ impl McPack {
             };
             chain.push(doc);
             match doc.get("parent").and_then(|p| p.as_str()) {
-                Some(parent) => {
-                    match short_model_name(parent, &self.namespace) {
-                        Some(next) if next != current => current = next,
-                        _ => break,
-                    }
-                }
+                Some(parent) => match short_model_name(parent, &self.namespace) {
+                    Some(next) if next != current => current = next,
+                    _ => break,
+                },
                 None => break,
             }
         }
@@ -727,11 +733,7 @@ impl BlockPack for McPack {
         &self.namespace
     }
 
-    fn bake(
-        &self,
-        block: &str,
-        _state: &HashMap<String, String>,
-    ) -> Option<BakedModel> {
+    fn bake(&self, block: &str, _state: &HashMap<String, String>) -> Option<BakedModel> {
         // Chunk storage is id-only, so the mesher only ever asks for the
         // default; explicit states are used for multiblock part pre-bakes.
         let mut report = LoadReport::default();
@@ -964,14 +966,48 @@ fn merge_render(a: RenderType, b: RenderType) -> RenderType {
 
 fn render_type_for(block: &str, _model: &str) -> RenderType {
     let b = block.to_lowercase();
-    if b.contains("water") || b.contains("ice") && !b.contains("icicle") || b.contains("slime") || b.contains("honey") {
+    if b.contains("water")
+        || b.contains("ice") && !b.contains("icicle")
+        || b.contains("slime")
+        || b.contains("honey")
+    {
         return RenderType::Translucent;
     }
     for key in [
-        "glass", "leaves", "sapling", "flower", "crop", "cross", "torch", "rail", "ladder",
-        "vine", "grass", "fern", "mushroom", "cactus", "sugar_cane", "lily", "scaffolding",
-        "lantern", "chain", "bars", "pane", "door", "trapdoor", "fence", "wall", "sign",
-        "banner", "bed", "anvil", "brewing", "cauldron", "hopper", "grate", "bulb",
+        "glass",
+        "leaves",
+        "sapling",
+        "flower",
+        "crop",
+        "cross",
+        "torch",
+        "rail",
+        "ladder",
+        "vine",
+        "grass",
+        "fern",
+        "mushroom",
+        "cactus",
+        "sugar_cane",
+        "lily",
+        "scaffolding",
+        "lantern",
+        "chain",
+        "bars",
+        "pane",
+        "door",
+        "trapdoor",
+        "fence",
+        "wall",
+        "sign",
+        "banner",
+        "bed",
+        "anvil",
+        "brewing",
+        "cauldron",
+        "hopper",
+        "grate",
+        "bulb",
     ] {
         if b.contains(key) {
             return RenderType::Cutout;
@@ -1009,7 +1045,10 @@ fn parse_element(v: &Value) -> Option<ElementDef> {
                         .and_then(|c| c.as_str())
                         .map(|s| s.to_string()),
                     rotation: f.get("rotation").and_then(|r| r.as_i64()).unwrap_or(0) as i32,
-                    tintindex: f.get("tintindex").and_then(|t| t.as_i64()).map(|t| t as i32),
+                    tintindex: f
+                        .get("tintindex")
+                        .and_then(|t| t.as_i64())
+                        .map(|t| t as i32),
                 },
             );
         }
@@ -1064,9 +1103,7 @@ mod tests {
             return;
         }
         let pack = McPack::load(&root, "minecraft").expect("pack loads");
-        let model = pack
-            .bake("stone", &HashMap::new())
-            .expect("stone bakes");
+        let model = pack.bake("stone", &HashMap::new()).expect("stone bakes");
         assert_eq!(model.quads.len(), 6);
         assert_eq!(model.render_type, RenderType::Opaque);
         for q in &model.quads {
@@ -1085,9 +1122,13 @@ mod tests {
             return;
         }
         let pack = McPack::load(&root, "minecraft").expect("pack loads");
-        let stairs = pack.bake("oak_stairs", &HashMap::new()).expect("stairs bake");
+        let stairs = pack
+            .bake("oak_stairs", &HashMap::new())
+            .expect("stairs bake");
         assert!(!stairs.quads.is_empty());
-        let fence = pack.bake("oak_fence", &HashMap::new()).expect("fence bakes");
+        let fence = pack
+            .bake("oak_fence", &HashMap::new())
+            .expect("fence bakes");
         assert!(!fence.quads.is_empty());
     }
 
@@ -1118,7 +1159,10 @@ mod tests {
         // State selection works: the halves resolve to different models
         // (bottom vs top textures), not the same default.
         let texs = |m: &BakedModel| {
-            m.quads.iter().map(|q| q.texture.clone()).collect::<Vec<_>>()
+            m.quads
+                .iter()
+                .map(|q| q.texture.clone())
+                .collect::<Vec<_>>()
         };
         let (bt, tt) = (texs(&bottom), texs(&top));
         assert!(
@@ -1142,11 +1186,7 @@ mod tests {
         let mut report = LoadReport::default();
         let parts = pack.bake_parts(&mut report);
         // 21 doors + 16 beds in this pack version.
-        assert!(
-            parts.len() >= 37,
-            "expected 37+ parts, got {}",
-            parts.len()
-        );
+        assert!(parts.len() >= 37, "expected 37+ parts, got {}", parts.len());
         assert!(parts.iter().all(|(_, m)| !m.is_empty()));
     }
 

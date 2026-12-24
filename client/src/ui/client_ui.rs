@@ -47,9 +47,10 @@ impl Plugin for ClientUiPlugin {
 }
 
 pub fn mount(out: &mut MessageWriter<IncomingPacket>, xml: &str) {
-    out.write(IncomingPacket(ServerMessage::UiShow {
+    out.write(IncomingPacket(ServerMessage::UiMount {
         id: MAIN_MENU.to_owned(),
         xml: xml.to_owned(),
+        state: exsolis_common::UiValue::object(),
     }));
 }
 

@@ -26,8 +26,8 @@ mod chunks;
 mod creative;
 mod entities;
 mod events;
-mod inventory_sync;
 mod interaction;
+mod inventory_sync;
 mod mod_manifest;
 mod movement;
 mod net;
@@ -39,7 +39,7 @@ mod ts_backend;
 mod ts_ecs;
 mod typedb;
 mod ui;
-mod ui_template;
+mod ui_state;
 
 use chunks::*;
 use events::*;

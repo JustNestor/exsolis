@@ -19,17 +19,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use criterion::black_box;
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use tesjit::runtime::DEFAULT_FUEL;
 
-use tesjit::JitBuilder;
 use bevy_ecs::component::ComponentId;
+use tesjit::JitBuilder;
 
 // ── Rust baselines ────────────────────────────────────────────────────
 
 fn rust_fib(n: i64) -> i64 {
-    if n < 2 { n } else { rust_fib(n - 1) + rust_fib(n - 2) }
+    if n < 2 {
+        n
+    } else {
+        rust_fib(n - 1) + rust_fib(n - 2)
+    }
 }
 
 fn rust_ecs_step(rows: &mut [f64], dt: f64) {
@@ -143,7 +147,11 @@ struct Chunk {
     ticks: *mut bevy_ecs::change_detection::Tick,
 }
 
-unsafe fn describe_chunks(world: &bevy_ecs::world::World, pos: ComponentId, vel: ComponentId) -> Vec<Chunk> {
+unsafe fn describe_chunks(
+    world: &bevy_ecs::world::World,
+    pos: ComponentId,
+    vel: ComponentId,
+) -> Vec<Chunk> {
     let mut out = Vec::new();
     for table in world.storages().tables.iter() {
         let (Some(px), Some(vx)) = (unsafe {
@@ -191,12 +199,12 @@ fn build_kernel() -> Kernel {
     flag_builder.set("use_colocated_libcalls", "false").unwrap();
     flag_builder.set("is_pic", "false").unwrap();
     let flags = cranelift_codegen::settings::Flags::new(flag_builder);
-    let isa = cranelift_native::builder()
-        .unwrap()
-        .finish(flags)
-        .unwrap();
+    let isa = cranelift_native::builder().unwrap().finish(flags).unwrap();
     let target: TargetFrontendConfig = isa.frontend_config();
-    let mut module = JITModule::new(JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
+    let mut module = JITModule::new(JITBuilder::with_isa(
+        isa,
+        cranelift_module::default_libcall_names(),
+    ));
 
     let mut sig = module.make_signature();
     sig.params.push(AbiParam::new(types::I64));
@@ -258,10 +266,7 @@ fn build_kernel() -> Kernel {
     let ptr = module.get_finalized_function(func_id);
     // SAFETY: signature matches KernelFn exactly.
     let f: KernelFn = unsafe { std::mem::transmute(ptr) };
-    Kernel {
-        _module: module,
-        f,
-    }
+    Kernel { _module: module, f }
 }
 
 // ── native Bevy ───────────────────────────────────────────────────────
@@ -286,9 +291,7 @@ impl BevyWorld {
     }
 
     fn step(&mut self, dt: f32) {
-        let mut query = self
-            .world
-            .query::<(&mut Pos, &Vel)>();
+        let mut query = self.world.query::<(&mut Pos, &Vel)>();
         for (mut p, v) in query.iter_mut(&mut self.world) {
             p.0 += v.0 * dt;
         }
@@ -305,21 +308,18 @@ fn bench_spike(c: &mut Criterion) {
     const N: usize = 100_000;
     const DT_F32: f32 = 0.016;
 
-    use bevy_ecs::prelude::*;
     use bevy_ecs::component::ComponentId;
-use bevy_ecs::world::World;
+    use bevy_ecs::prelude::*;
     use bevy_ecs::query::QueryBuilder;
     use bevy_ecs::world::FilteredEntityMut;
+    use bevy_ecs::world::World;
     use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 
     // (a) native Bevy query
     {
         let mut world = bevy_ecs::world::World::new();
         for i in 0..N {
-            world.spawn((
-                Pos(i as f32 * 0.1),
-                Vel(1.0),
-            ));
+            world.spawn((Pos(i as f32 * 0.1), Vel(1.0)));
         }
         let mut qs = world.query::<(&mut Pos, &Vel)>();
         let mut group = c.benchmark_group("spike_100k");
@@ -340,10 +340,7 @@ use bevy_ecs::world::World;
         use bevy_ecs::world::FilteredEntityMut;
         let mut world = bevy_ecs::world::World::new();
         for i in 0..N {
-            world.spawn((
-                Pos(i as f32 * 0.1),
-                Vel(1.0),
-            ));
+            world.spawn((Pos(i as f32 * 0.1), Vel(1.0)));
         }
         let (pos, vel) = (
             world.component_id::<Pos>().unwrap(),
@@ -359,8 +356,7 @@ use bevy_ecs::world::World;
         group.bench_function("b_dynamic", |b| {
             b.iter(|| {
                 for mut fem in qs.iter_mut(&mut world) {
-                    let vv: f32 =
-                        unsafe { *fem.get_by_id(vel).unwrap().deref::<f32>() };
+                    let vv: f32 = unsafe { *fem.get_by_id(vel).unwrap().deref::<f32>() };
                     let mut p = fem.get_mut_by_id(pos).unwrap();
                     unsafe {
                         let px = p.as_mut().deref_mut::<f32>();
@@ -376,10 +372,7 @@ use bevy_ecs::world::World;
     {
         let mut world = bevy_ecs::world::World::new();
         for i in 0..N {
-            world.spawn((
-                Pos(i as f32 * 0.1),
-                Vel(1.0),
-            ));
+            world.spawn((Pos(i as f32 * 0.1), Vel(1.0)));
         }
         let (pos, vel) = (
             world.component_id::<Pos>().unwrap(),
@@ -419,10 +412,7 @@ use bevy_ecs::world::World;
     {
         let mut world = bevy_ecs::world::World::new();
         for i in 0..N {
-            world.spawn((
-                Pos(i as f32 * 0.1),
-                Vel(1.0),
-            ));
+            world.spawn((Pos(i as f32 * 0.1), Vel(1.0)));
         }
         let (pos, vel) = (
             world.component_id::<Pos>().unwrap(),
@@ -436,12 +426,7 @@ use bevy_ecs::world::World;
         group.bench_function("c2_cranelift", |b| {
             b.iter(|| unsafe {
                 for c in &chunks {
-                    (kernel.f)(
-                        c.len as i64,
-                        c.px as i64,
-                        c.vx as i64,
-                        DT_F32,
-                    );
+                    (kernel.f)(c.len as i64, c.px as i64, c.vx as i64, DT_F32);
                 }
             })
         });
@@ -463,10 +448,7 @@ function step(r: i32, n: i32): void {
 
         let mut world = bevy_ecs::world::World::new();
         for i in 0..N {
-            world.spawn((
-                Pos(i as f32 * 0.1),
-                Vel(1.0),
-            ));
+            world.spawn((Pos(i as f32 * 0.1), Vel(1.0)));
         }
         #[repr(C)]
         #[derive(Clone, Copy, Default)]
@@ -475,8 +457,16 @@ function step(r: i32, n: i32): void {
             x: f32,
             v: f32,
         }
-        let mut rows: Vec<Row> = (0..N).map(|i| Row { id: i as u64, x: 0.0, v: 0.0 }).collect();
-        let mut jit = tesjit::JitBuilder::new("rows", std::borrow::ToOwned::to_owned(&TESJIT_STEP)).build().unwrap();
+        let mut rows: Vec<Row> = (0..N)
+            .map(|i| Row {
+                id: i as u64,
+                x: 0.0,
+                v: 0.0,
+            })
+            .collect();
+        let mut jit = tesjit::JitBuilder::new("rows", std::borrow::ToOwned::to_owned(&TESJIT_STEP))
+            .build()
+            .unwrap();
         jit.compile(&TESJIT_STEP).unwrap();
         let compiled = jit.finish().unwrap();
         let guard = compiled.enter();
@@ -539,9 +529,7 @@ fn bench_ecs(c: &mut Criterion) {
 
     // Native Rust over one interleaved vec (same layout as the tesjit bench).
     let mut rows: Vec<f64> = (0..2 * N).map(|i| i as f64 * 0.1).collect();
-    group.bench_function("rust_vec", |b| {
-        b.iter(|| rust_ecs_step(&mut rows, DT_F64))
-    });
+    group.bench_function("rust_vec", |b| b.iter(|| rust_ecs_step(&mut rows, DT_F64)));
 
     let jit = TesjitEcs::new(N as i32);
     group.bench_function("tesjit", |b| b.iter(|| jit.step(DT_F64)));
@@ -549,11 +537,7 @@ fn bench_ecs(c: &mut Criterion) {
 
     let mut bevy = BevyWorld::new(N);
     group.bench_function("bevy_query", |b| {
-        b.iter_batched(
-            || 0.016f32,
-            |dt| bevy.step(dt),
-            BatchSize::SmallInput,
-        )
+        b.iter_batched(|| 0.016f32, |dt| bevy.step(dt), BatchSize::SmallInput)
     });
 
     group.finish();

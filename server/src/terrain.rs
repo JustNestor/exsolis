@@ -1,4 +1,4 @@
-use exsolis_common::{BlockId, ChunkCoord, CHUNK_SIZE};
+use exsolis_common::{BlockId, CHUNK_SIZE, ChunkCoord};
 use opensimplex2::fast::{noise2, noise3_Fallback};
 
 /// World generation configuration loaded from Lua
@@ -194,7 +194,8 @@ impl NoiseSampler {
         let mut max_amplitude = 0.0;
 
         for _ in 0..config.octaves {
-            let sample = noise3_Fallback(self.seed, x * frequency, y * frequency, z * frequency) as f64;
+            let sample =
+                noise3_Fallback(self.seed, x * frequency, y * frequency, z * frequency) as f64;
             value += sample * amplitude;
             max_amplitude += amplitude;
             amplitude *= config.persistence;
@@ -342,16 +343,7 @@ impl WorldGenerator {
                 );
 
                 // Generate vertical column
-                self.generate_column(
-                    &mut blocks,
-                    x,
-                    z,
-                    coord.y,
-                    height,
-                    biome,
-                    world_x,
-                    world_z,
-                );
+                self.generate_column(&mut blocks, x, z, coord.y, height, biome, world_x, world_z);
             }
         }
 
@@ -360,7 +352,7 @@ impl WorldGenerator {
 
     fn calculate_height(&self, continentalness: f64, erosion: f64, peaks_valleys: f64) -> i32 {
         let t = &self.config.terrain;
-        
+
         // Map continentalness from [-1, 1] to [0, 1]
         let c = (continentalness + 1.0) * 0.5;
         // Map erosion from [-1, 1] to [0, 1]
@@ -370,13 +362,13 @@ impl WorldGenerator {
 
         // Base continentalness determines general elevation
         let base = t.base_height as f64;
-        
+
         // Continentalness: positive = land, negative = ocean
         let continental_factor = c * t.height_scale as f64 * 0.8;
-        
+
         // Erosion: smooths terrain, creates valleys
         let erosion_factor = (1.0 - e) * t.height_scale as f64 * 0.4;
-        
+
         // Peaks and valleys: adds mountain ridges and deep valleys
         let pv_factor = pv * t.height_scale as f64 * 0.5;
 
@@ -496,13 +488,10 @@ impl WorldGenerator {
     }
 
     fn is_cave(&self, x: i32, y: i32, z: i32) -> bool {
-        let cave = self.cave_noise.sample_3d(
-            x as f64,
-            y as f64,
-            z as f64,
-            &self.config.caves.cave_noise,
-        );
-        
+        let cave =
+            self.cave_noise
+                .sample_3d(x as f64, y as f64, z as f64, &self.config.caves.cave_noise);
+
         let carver = self.carver_noise.sample_3d(
             x as f64 * self.config.caves.carver_frequency as f64,
             y as f64 * self.config.caves.carver_frequency as f64,
@@ -537,10 +526,7 @@ impl WorldGen {
     pub fn from_lua(lua: &mlua::Lua) -> Self {
         let config = load_worldgen_config(lua).unwrap_or_default();
         let generator = WorldGenerator::new(config.clone());
-        Self {
-            generator,
-            config,
-        }
+        Self { generator, config }
     }
 
     pub fn generate_chunk(&self, coord: ChunkCoord) -> exsolis_common::ChunkBlocks {
@@ -552,57 +538,87 @@ impl WorldGen {
 /// Load world generation config from Lua
 pub fn load_worldgen_config(lua: &mlua::Lua) -> mlua::Result<WorldGenConfig> {
     let globals = lua.globals();
-    let config_table: mlua::Table = globals.get("worldgen").unwrap_or_else(|_| lua.create_table().unwrap());
+    let config_table: mlua::Table = globals
+        .get("worldgen")
+        .unwrap_or_else(|_| lua.create_table().unwrap());
 
     let seed: u64 = config_table.get("seed").unwrap_or(12345);
 
-    let terrain_table: mlua::Table = config_table.get("terrain").unwrap_or_else(|_| lua.create_table().unwrap());
-    let caves_table: mlua::Table = config_table.get("caves").unwrap_or_else(|_| lua.create_table().unwrap());
-    let biomes_table: mlua::Table = config_table.get("biomes").unwrap_or_else(|_| lua.create_table().unwrap());
-    let surface_table: mlua::Table = config_table.get("surface").unwrap_or_else(|_| lua.create_table().unwrap());
+    let terrain_table: mlua::Table = config_table
+        .get("terrain")
+        .unwrap_or_else(|_| lua.create_table().unwrap());
+    let caves_table: mlua::Table = config_table
+        .get("caves")
+        .unwrap_or_else(|_| lua.create_table().unwrap());
+    let biomes_table: mlua::Table = config_table
+        .get("biomes")
+        .unwrap_or_else(|_| lua.create_table().unwrap());
+    let surface_table: mlua::Table = config_table
+        .get("surface")
+        .unwrap_or_else(|_| lua.create_table().unwrap());
 
     let terrain = TerrainConfig {
-        continentalness: load_noise_layer(&terrain_table, "continentalness", &NoiseLayerConfig {
-            frequency: 0.001,
-            amplitude: 1.0,
-            octaves: 4,
-            persistence: 0.5,
-            lacunarity: 2.0,
-        }),
-        erosion: load_noise_layer(&terrain_table, "erosion", &NoiseLayerConfig {
-            frequency: 0.002,
-            amplitude: 1.0,
-            octaves: 4,
-            persistence: 0.5,
-            lacunarity: 2.0,
-        }),
-        peaks_valleys: load_noise_layer(&terrain_table, "peaks_valleys", &NoiseLayerConfig {
-            frequency: 0.005,
-            amplitude: 1.0,
-            octaves: 3,
-            persistence: 0.5,
-            lacunarity: 2.0,
-        }),
+        continentalness: load_noise_layer(
+            &terrain_table,
+            "continentalness",
+            &NoiseLayerConfig {
+                frequency: 0.001,
+                amplitude: 1.0,
+                octaves: 4,
+                persistence: 0.5,
+                lacunarity: 2.0,
+            },
+        ),
+        erosion: load_noise_layer(
+            &terrain_table,
+            "erosion",
+            &NoiseLayerConfig {
+                frequency: 0.002,
+                amplitude: 1.0,
+                octaves: 4,
+                persistence: 0.5,
+                lacunarity: 2.0,
+            },
+        ),
+        peaks_valleys: load_noise_layer(
+            &terrain_table,
+            "peaks_valleys",
+            &NoiseLayerConfig {
+                frequency: 0.005,
+                amplitude: 1.0,
+                octaves: 3,
+                persistence: 0.5,
+                lacunarity: 2.0,
+            },
+        ),
         base_height: terrain_table.get("base_height").unwrap_or(64.0),
         height_scale: terrain_table.get("height_scale").unwrap_or(64.0),
     };
 
     let caves = CavesConfig {
         enabled: caves_table.get("enabled").unwrap_or(true),
-        cave_noise: load_noise_layer(&caves_table, "cave_noise", &NoiseLayerConfig {
-            frequency: 0.02,
-            amplitude: 1.0,
-            octaves: 2,
-            persistence: 0.5,
-            lacunarity: 2.0,
-        }),
-        carver_noise: load_noise_layer(&caves_table, "carver_noise", &NoiseLayerConfig {
-            frequency: 0.005,
-            amplitude: 1.0,
-            octaves: 3,
-            persistence: 0.5,
-            lacunarity: 2.0,
-        }),
+        cave_noise: load_noise_layer(
+            &caves_table,
+            "cave_noise",
+            &NoiseLayerConfig {
+                frequency: 0.02,
+                amplitude: 1.0,
+                octaves: 2,
+                persistence: 0.5,
+                lacunarity: 2.0,
+            },
+        ),
+        carver_noise: load_noise_layer(
+            &caves_table,
+            "carver_noise",
+            &NoiseLayerConfig {
+                frequency: 0.005,
+                amplitude: 1.0,
+                octaves: 3,
+                persistence: 0.5,
+                lacunarity: 2.0,
+            },
+        ),
         cave_threshold: caves_table.get("cave_threshold").unwrap_or(0.4),
         carver_threshold: caves_table.get("carver_threshold").unwrap_or(0.3),
         large_cave_threshold: caves_table.get("large_cave_threshold").unwrap_or(0.6),
@@ -610,26 +626,38 @@ pub fn load_worldgen_config(lua: &mlua::Lua) -> mlua::Result<WorldGenConfig> {
     };
 
     let biomes = BiomesConfig {
-        temperature: load_noise_layer(&biomes_table, "temperature", &NoiseLayerConfig {
-            frequency: 0.0005,
-            amplitude: 1.0,
-            octaves: 3,
-            persistence: 0.5,
-            lacunarity: 2.0,
-        }),
-        humidity: load_noise_layer(&biomes_table, "humidity", &NoiseLayerConfig {
-            frequency: 0.0007,
-            amplitude: 1.0,
-            octaves: 3,
-            persistence: 0.5,
-            lacunarity: 2.0,
-        }),
+        temperature: load_noise_layer(
+            &biomes_table,
+            "temperature",
+            &NoiseLayerConfig {
+                frequency: 0.0005,
+                amplitude: 1.0,
+                octaves: 3,
+                persistence: 0.5,
+                lacunarity: 2.0,
+            },
+        ),
+        humidity: load_noise_layer(
+            &biomes_table,
+            "humidity",
+            &NoiseLayerConfig {
+                frequency: 0.0007,
+                amplitude: 1.0,
+                octaves: 3,
+                persistence: 0.5,
+                lacunarity: 2.0,
+            },
+        ),
         continentalness_weight: biomes_table.get("continentalness_weight").unwrap_or(1.0),
         erosion_weight: biomes_table.get("erosion_weight").unwrap_or(1.0),
     };
 
     let surface = SurfaceConfig {
-        top_block: read_block_id(&surface_table, "top_block", exsolis_common::legacy_ids::GRASS),
+        top_block: read_block_id(
+            &surface_table,
+            "top_block",
+            exsolis_common::legacy_ids::GRASS,
+        ),
         filler_block: read_block_id(
             &surface_table,
             "filler_block",
@@ -665,7 +693,11 @@ fn read_block_id(table: &mlua::Table, key: &str, default: u8) -> BlockId {
     }
 }
 
-fn load_noise_layer(table: &mlua::Table, key: &str, default: &NoiseLayerConfig) -> NoiseLayerConfig {
+fn load_noise_layer(
+    table: &mlua::Table,
+    key: &str,
+    default: &NoiseLayerConfig,
+) -> NoiseLayerConfig {
     let layer_table: Option<mlua::Table> = table.get(key).ok();
     match layer_table {
         Some(t) => NoiseLayerConfig {

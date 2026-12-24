@@ -29,13 +29,19 @@ impl ModManifest {
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self { id: id.to_owned(), dependencies: Vec::new() });
+                return Ok(Self {
+                    id: id.to_owned(),
+                    dependencies: Vec::new(),
+                });
             }
             Err(e) => return Err(format!("read {}: {e}", path.display())),
         };
-        let parsed: ManifestFile = toml::from_str(&text)
-            .map_err(|e| format!("parse {}: {e}", path.display()))?;
-        Ok(Self { id: id.to_owned(), dependencies: parsed.dependencies })
+        let parsed: ManifestFile =
+            toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
+        Ok(Self {
+            id: id.to_owned(),
+            dependencies: parsed.dependencies,
+        })
     }
 }
 
@@ -54,7 +60,9 @@ pub(crate) fn load_all(root: &Path) -> std::collections::HashMap<String, ModMani
             continue;
         };
         match ModManifest::load(root, id) {
-            Ok(m) => { out.insert(id.to_owned(), m); }
+            Ok(m) => {
+                out.insert(id.to_owned(), m);
+            }
             Err(e) => bevy_log::warn!("[ts mod] manifest error: {e}"),
         }
     }
@@ -94,12 +102,14 @@ mod tests {
 
     #[test]
     fn parses_dependencies_only() {
-        let dir = std::env::temp_dir().join(format!("exsolis-manifest-parse-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("exsolis-manifest-parse-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("mymod.toml"),
             "dependencies = [\"core\", \"util\"]\n",
-        ).unwrap();
+        )
+        .unwrap();
         let m = ModManifest::load(&dir, "mymod").unwrap();
         assert_eq!(m.dependencies, vec!["core", "util"]);
         std::fs::remove_dir_all(&dir).ok();
@@ -108,10 +118,13 @@ mod tests {
     #[test]
     fn missing_dependency_is_reported() {
         let mut manifests = std::collections::HashMap::new();
-        manifests.insert("a".to_owned(), ModManifest {
-            id: "a".to_owned(),
-            dependencies: vec!["ghost".to_owned()],
-        });
+        manifests.insert(
+            "a".to_owned(),
+            ModManifest {
+                id: "a".to_owned(),
+                dependencies: vec!["ghost".to_owned()],
+            },
+        );
         let errors = check_dependencies(&manifests);
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("ghost"));

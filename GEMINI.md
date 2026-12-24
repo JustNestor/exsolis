@@ -91,6 +91,9 @@ Beads (`bd`). See `docs/agents/issue-tracker.md`.
 ### Domain docs
 Single-context (`documentation/`, ADRs in `documentation/adr/`, specs in `documentation/specs/`). See `docs/agents/domain.md`.
 
+### Workflow
+Use the `engine-workflow` skill for non-trivial work: Planner -> Implementer -> Reviewer, risk levels, and human-controlled sync.
+
 ## Knowledge capture
 
 Accumulate durable knowledge in-repo; don't leave decisions only in chat.

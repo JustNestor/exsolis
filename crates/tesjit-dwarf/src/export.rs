@@ -270,61 +270,61 @@ impl<'b> Builder<'b> {
         // self` while a unit is being read.
         let dwarfs = std::mem::take(&mut self.dwarfs);
         for dwarf_index in 0..dwarfs.len() {
-        let mut headers = dwarfs[dwarf_index].units();
-        while let Some(header) = headers.next()? {
-            let unit = dwarfs[dwarf_index].unit(header)?;
-            let _abbrev = &unit.abbreviations;
-            let unit_index = self.units.len();
-            let mut collected = UnitDies {
-                order: Vec::new(),
-                dies: HashMap::new(),
-                children: Vec::new(),
-                parents: Vec::new(),
-                start: unit
-                    .header
-                    .offset()
-                    .as_debug_info_offset()
-                    .map(|o| o.0 as u64)
-                    .unwrap_or(0),
-            };
-            let mut cursor = unit.entries();
-            // `next_dfs` yields deltas; the root DIE comes out at depth 1.
-            let mut depth: isize = 0;
-            // `stack[k]` is the DIE index at depth `k + 1`.
-            let mut stack: Vec<usize> = Vec::new();
-            while let Some((delta, entry)) = cursor.next_dfs()? {
-                depth += delta;
-                // Deltas go negative while the traversal climbs back out of a
-                // subtree; the iterator itself ends at the unit's end.
-                let local = depth.max(0) as usize;
-                let rec = self.record(&dwarfs[dwarf_index], &unit, unit_index, entry)?;
-                let die = collected.order.len();
-                collected.parents.push(usize::MAX);
-                collected.children.push(Vec::new());
-                collected.dies.insert(entry.offset(), rec);
-                collected.order.push(entry.offset());
-                if local >= 2
-                    && let Some(&parent) = stack.get(local - 2)
-                {
-                    collected.parents[die] = parent;
-                    collected.children[parent].push(die);
+            let mut headers = dwarfs[dwarf_index].units();
+            while let Some(header) = headers.next()? {
+                let unit = dwarfs[dwarf_index].unit(header)?;
+                let _abbrev = &unit.abbreviations;
+                let unit_index = self.units.len();
+                let mut collected = UnitDies {
+                    order: Vec::new(),
+                    dies: HashMap::new(),
+                    children: Vec::new(),
+                    parents: Vec::new(),
+                    start: unit
+                        .header
+                        .offset()
+                        .as_debug_info_offset()
+                        .map(|o| o.0 as u64)
+                        .unwrap_or(0),
+                };
+                let mut cursor = unit.entries();
+                // `next_dfs` yields deltas; the root DIE comes out at depth 1.
+                let mut depth: isize = 0;
+                // `stack[k]` is the DIE index at depth `k + 1`.
+                let mut stack: Vec<usize> = Vec::new();
+                while let Some((delta, entry)) = cursor.next_dfs()? {
+                    depth += delta;
+                    // Deltas go negative while the traversal climbs back out of a
+                    // subtree; the iterator itself ends at the unit's end.
+                    let local = depth.max(0) as usize;
+                    let rec = self.record(&dwarfs[dwarf_index], &unit, unit_index, entry)?;
+                    let die = collected.order.len();
+                    collected.parents.push(usize::MAX);
+                    collected.children.push(Vec::new());
+                    collected.dies.insert(entry.offset(), rec);
+                    collected.order.push(entry.offset());
+                    if local >= 2
+                        && let Some(&parent) = stack.get(local - 2)
+                    {
+                        collected.parents[die] = parent;
+                        collected.children[parent].push(die);
+                    }
+                    stack.resize(local.max(1), usize::MAX);
+                    stack[local.max(1) - 1] = die;
                 }
-                stack.resize(local.max(1), usize::MAX);
-                stack[local.max(1) - 1] = die;
+                for (die, offset) in collected.order.iter().enumerate() {
+                    self.abs_index.insert(
+                        collected.start + offset.0 as u64,
+                        DieIndex {
+                            unit: unit_index,
+                            die,
+                        },
+                    );
+                }
+                self.stats.dies += collected.order.len();
+                self.stats.compilation_units += 1;
+                self.units.push(collected);
             }
-            for (die, offset) in collected.order.iter().enumerate() {
-                self.abs_index.insert(
-                    collected.start + offset.0 as u64,
-                    DieIndex {
-                        unit: unit_index,
-                        die,
-                    },
-                );
-            }
-            self.stats.dies += collected.order.len();
-            self.stats.compilation_units += 1;
-            self.units.push(collected);
-        }
         } // next DWARF object (sibling `.dwo` files, when present)
         self.dwarfs = dwarfs;
         Ok(())

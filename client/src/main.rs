@@ -81,8 +81,7 @@ use tracing_subscriber::prelude::*;
 fn main() {
     #[cfg(feature = "tracy")]
     {
-        let subscriber = tracing_subscriber::registry()
-            .with(tracing_tracy::TracyLayer::default());
+        let subscriber = tracing_subscriber::registry().with(tracing_tracy::TracyLayer::default());
         tracing::subscriber::set_global_default(subscriber).expect("tracing subscriber");
     }
 

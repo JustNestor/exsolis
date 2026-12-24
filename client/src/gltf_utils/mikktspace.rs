@@ -245,11 +245,7 @@ mod tests {
     fn a_degenerate_uv_triangle_yields_no_nan() {
         // All three corners share a UV, so `denom` is 0. The whole primitive
         // used to become NaN and the TBN went black.
-        let positions = vec![
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [0.5, 1.0, 0.0],
-        ];
+        let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.0]];
         let normals = vec![[0.0, 0.0, 1.0]; 3];
         let uvs = vec![[0.5, 0.5], [0.5, 0.5], [0.5, 0.5]];
         let indices = vec![0, 1, 2];

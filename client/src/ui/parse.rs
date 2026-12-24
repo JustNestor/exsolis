@@ -71,6 +71,14 @@ pub struct WidgetDef {
     /// Label text (whitespace-collapsed). `None` for non-labels.
     pub text: Option<String>,
     pub children: Vec<WidgetDef>,
+    /// `v-if="path"` template condition.
+    pub v_if: Option<String>,
+    /// `v-for="item in items"` template loop.
+    pub v_for: Option<String>,
+    /// `key="item.id"` required for v-for reconciliation.
+    pub key_expr: Option<String>,
+    /// Stable runtime identity for reconciliation (set during eval).
+    pub runtime_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -207,6 +215,10 @@ fn convert(
         on_pointer_leave: None,
         src: None,
         alt: None,
+        v_if: None,
+        v_for: None,
+        key_expr: None,
+        runtime_key: None,
     };
 
     for a in node.attributes() {
@@ -224,6 +236,9 @@ fn convert(
             "on-pointer-leave" => {
                 def.on_pointer_leave = Some(value.to_owned());
             }
+            "v-if" => def.v_if = Some(value.to_owned()),
+            "v-for" => def.v_for = Some(value.to_owned()),
+            "key" => def.key_expr = Some(value.to_owned()),
             n if STYLE_ATTRS.contains(&n) => {
                 def.attrs.insert(n.to_owned(), value.to_owned());
             }
@@ -287,6 +302,10 @@ fn convert(
                     on_secondary_click: None,
                     src: None,
                     alt: None,
+                    v_if: None,
+                    v_for: None,
+                    key_expr: None,
+                    runtime_key: None,
                 });
             }
         }

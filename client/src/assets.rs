@@ -460,9 +460,10 @@ fn handle_server_asset_messages(
     for packet in incoming.read() {
         match &packet.0 {
             ServerMessage::AssetManifest { assets, .. } => {
-                commands.write_message(IncomingPacket(ServerMessage::UiShow {
+                commands.write_message(IncomingPacket(ServerMessage::UiMount {
                     id: ASSET_SYNC_UI_ID.to_owned(),
                     xml: ASSET_SYNC_UI_XML.to_owned(),
+                    state: exsolis_common::UiValue::object(),
                 }));
                 let _ = queue.jobs.send(AssetJob::Manifest(assets.clone()));
             }

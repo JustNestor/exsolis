@@ -932,10 +932,7 @@ fn decode_clips(
             let values: Vec<f32> = match outputs {
                 // Quaternion keys come back as [x, y, z, w].
                 gltf::animation::util::ReadOutputs::Rotations(r) => match interpolation {
-                    crate::anim::Interpolation::CubicSpline => r
-                        .into_f32()
-                        .flatten()
-                        .collect(),
+                    crate::anim::Interpolation::CubicSpline => r.into_f32().flatten().collect(),
                     _ => r
                         .into_f32()
                         .flat_map(|q| [q[0], q[1], q[2], q[3]])

@@ -89,9 +89,15 @@ pub fn parse_obj(text: &str, default_texture: &str) -> Result<ObjMesh, String> {
                     let mut uv = [[0.0; 2]; 3];
                     let mut nm: Option<[f32; 3]> = None;
                     for (j, (p, t, n)) in tri.iter().enumerate() {
-                        vs[j] = positions.get(p.saturating_sub(1)).copied().unwrap_or([0.0; 3]);
+                        vs[j] = positions
+                            .get(p.saturating_sub(1))
+                            .copied()
+                            .unwrap_or([0.0; 3]);
                         if let Some(ti) = t {
-                            let tc = texcoords.get(ti.saturating_sub(1)).copied().unwrap_or([0.0, 0.0]);
+                            let tc = texcoords
+                                .get(ti.saturating_sub(1))
+                                .copied()
+                                .unwrap_or([0.0, 0.0]);
                             uv[j] = [tc[0].clamp(0.0, 1.0), 1.0 - tc[1].clamp(0.0, 1.0)];
                         }
                         if nm.is_none()
@@ -140,7 +146,9 @@ pub fn parse_obj(text: &str, default_texture: &str) -> Result<ObjMesh, String> {
         }
     }
     for m in pending_mtls {
-        mesh.materials.entry(m).or_insert_with(|| default_texture.to_string());
+        mesh.materials
+            .entry(m)
+            .or_insert_with(|| default_texture.to_string());
     }
     Ok(mesh)
 }

@@ -48,6 +48,8 @@ pub struct UiRoot {
 pub struct UiElement {
     pub ui_id: String,
     pub element_id: String,
+    /// Stable identity for reactive reconciliation.
+    pub runtime_key: String,
 }
 
 /// From `on-click` / `data`.
@@ -178,8 +180,8 @@ pub fn update_virtual_lists(
             continue;
         }
 
-        let is_horizontal = node.overflow.x == OverflowAxis::Scroll
-            && node.overflow.y != OverflowAxis::Scroll;
+        let is_horizontal =
+            node.overflow.x == OverflowAxis::Scroll && node.overflow.y != OverflowAxis::Scroll;
 
         if is_horizontal {
             let col_gap = match node.column_gap {
@@ -400,9 +402,9 @@ pub fn on_scroll(
 }
 
 #[derive(Clone, Copy)]
-struct Inherited {
-    color: Color,
-    font_size: f32,
+pub(crate) struct Inherited {
+    pub(crate) color: Color,
+    pub(crate) font_size: f32,
 }
 
 /// Spawns the whole screen and returns the wrapper entity.
@@ -451,7 +453,7 @@ pub fn spawn_ui(commands: &mut Commands, ui_id: &str, parsed: &ParsedUi) -> Enti
     wrapper
 }
 
-fn spawn_widget(
+pub(crate) fn spawn_widget(
     commands: &mut Commands,
     ui_id: &str,
     def: &WidgetDef,
@@ -546,6 +548,10 @@ fn spawn_widget(
     // Auto ids are structural paths ("#0.1.2"): stable as long as the XML
     // shape is, so servers can still route un-id'd widgets if they must.
     let element_id = def.id.clone().unwrap_or_else(|| format!("#{path}"));
+    let runtime_key = def
+        .runtime_key
+        .clone()
+        .unwrap_or_else(|| format!("#{path}"));
     if def.kind == WidgetKind::Cursor {
         node.position_type = PositionType::Absolute;
     }
@@ -556,6 +562,7 @@ fn spawn_widget(
         UiElement {
             ui_id: ui_id.to_owned(),
             element_id,
+            runtime_key,
         },
     ));
     if def.kind == WidgetKind::Cursor {
@@ -762,7 +769,10 @@ mod tests {
 
     #[test]
     fn test_compute_virtual_range_zero_height() {
-        assert_eq!(compute_virtual_range(100, 0.0, 320.0, 0.0, 2), (100, 0, 100));
+        assert_eq!(
+            compute_virtual_range(100, 0.0, 320.0, 0.0, 2),
+            (100, 0, 100)
+        );
     }
 
     #[test]

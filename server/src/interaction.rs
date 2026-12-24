@@ -19,19 +19,19 @@ use bevy_app::prelude::*;
 use bevy_ecs::message::Message;
 use bevy_ecs::prelude::*;
 use bevy_log::{debug, warn};
+use exsolis_common::BLOCK_ACTION_MAX_LEN;
 use exsolis_common::{
     AIR_ID, BlockAnimState, BlockId, BlockPos, ChunkCoord, PlayerId, ServerMessage,
 };
 use exsolis_common::{EntityKind, EntityState};
-use exsolis_common::BLOCK_ACTION_MAX_LEN;
 use glam::Vec3;
 
 use crate::Inventory;
 use crate::PlayerMap;
 use crate::blocks::{ServerAnimCatalog, ServerBlocks};
-use crate::inventory_sync::{HotbarSyncLog, send_inventory_sync};
 use crate::chunks::PlayerPosition;
 use crate::chunks::{ChunkRenderState, ChunkWorld};
+use crate::inventory_sync::{HotbarSyncLog, send_inventory_sync};
 use crate::net::{self, OutgoingPacket};
 
 /// Blocks. A block is 1 world unit, so this is also world units. Generous
@@ -111,6 +111,7 @@ fn handle_select_hotbar(
     blocks: Res<ServerBlocks>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
 ) {
     for ev in events.read() {
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
@@ -129,7 +130,14 @@ fn handle_select_hotbar(
         };
         inventory.select(ev.index);
         let inv = inventory.clone();
-        send_inventory_sync(ev.player_id, &inv, &blocks, &mut outgoing, &mut hotbar_log);
+        send_inventory_sync(
+            ev.player_id,
+            &inv,
+            &blocks,
+            &mut outgoing,
+            &mut hotbar_log,
+            &mut ui_state,
+        );
     }
 }
 
@@ -268,7 +276,8 @@ fn handle_use_block(
         }));
         bevy_log::debug!(
             "[UseBlock] {:?} -> {:?} for block {block_name:?} (entity {entity_id}, anchor {anchor:?})",
-            ev.pos, new_state
+            ev.pos,
+            new_state
         );
     }
 }
@@ -304,15 +313,15 @@ fn apply_and_broadcast(
     };
     world.ready.insert(coord, updated);
 
-    let kind = blocks
-        .name(new_block)
-        .unwrap_or("exsolis:air")
-        .to_string();
+    let kind = blocks.name(new_block).unwrap_or("exsolis:air").to_string();
     for (player, state) in loaded_by {
         if state.loaded.contains(&coord) {
             outgoing.write(OutgoingPacket::to(
                 player.0,
-                ServerMessage::BlockUpdate { pos, kind: kind.clone() },
+                ServerMessage::BlockUpdate {
+                    pos,
+                    kind: kind.clone(),
+                },
             ));
         }
     }
@@ -331,6 +340,7 @@ pub(crate) fn handle_place_block(
     loaded_by: Query<(&crate::Player, &ChunkRenderState)>,
     blocks: Res<ServerBlocks>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
 ) {
     for ev in events.read() {
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
@@ -419,10 +429,7 @@ pub(crate) fn handle_place_block(
         // by placement facing) must be loaded air, or nothing is placed.
         // Orientation first: stairs/slabs/pillars/torches resolve to their
         // view-dependent part (or the master when nothing applies).
-        let yaw = looks
-            .get(entity)
-            .map(|look| look.yaw)
-            .unwrap_or(0.0);
+        let yaw = looks.get(entity).map(|look| look.yaw).unwrap_or(0.0);
         let placed_id = resolve_placement(
             &blocks,
             resolved_id,
@@ -445,7 +452,14 @@ pub(crate) fn handle_place_block(
         for (pos, id) in &cells {
             let (coord, idx) = world_to_chunk(*pos);
             if !apply_and_broadcast(
-                coord, idx, *id, *pos, &mut world, &mut outgoing, &loaded_by, &blocks,
+                coord,
+                idx,
+                *id,
+                *pos,
+                &mut world,
+                &mut outgoing,
+                &loaded_by,
+                &blocks,
             ) {
                 warn!("[PlaceBlock] apply failed for multiblock cell {pos:?}");
                 ok = false;
@@ -459,7 +473,14 @@ pub(crate) fn handle_place_block(
             let selected_index = inventory.selected_index();
             inventory.remove_one(selected_index, resolved_id);
             let inv = inventory.clone();
-            send_inventory_sync(ev.player_id, &inv, &blocks, &mut outgoing, &mut hotbar_log);
+            send_inventory_sync(
+                ev.player_id,
+                &inv,
+                &blocks,
+                &mut outgoing,
+                &mut hotbar_log,
+                &mut ui_state,
+            );
             // Placing a container block brings its block entity into being.
             // Keyed by position, so replacing the block at a position that
             // already has an entity is handled by the break path first.
@@ -525,10 +546,7 @@ fn multiblock_cells(
     blocks: &ServerBlocks,
 ) -> Option<Vec<(BlockPos, BlockId)>> {
     let mut cells = vec![(pos, master)];
-    let layout = blocks
-        .0
-        .def(master)
-        .and_then(|d| d.multiblock.clone());
+    let layout = blocks.0.def(master).and_then(|d| d.multiblock.clone());
     let Some(layout) = layout else {
         return match read_cell(world, pos) {
             Some(id) if id == AIR_ID => Some(cells),
@@ -593,30 +611,24 @@ fn break_cells(
     }
     // Case 2: a part was hit. Find the master cell covering it: for each
     // facing, the master sits at hit - rotated_offset holding the master id.
-    if let Some(master_name) = blocks
-        .0
-        .def(hit_id)
-        .and_then(|_| {
-            blocks
-                .0
-                .iter()
-                .find(|(_, d)| {
-                    d.multiblock.as_ref().is_some_and(|layout| {
-                        layout.parts.iter().any(|p| {
-                            blocks.id(&p.part).is_some_and(|id| id == hit_id)
-                        })
-                    })
+    if let Some(master_name) = blocks.0.def(hit_id).and_then(|_| {
+        blocks
+            .0
+            .iter()
+            .find(|(_, d)| {
+                d.multiblock.as_ref().is_some_and(|layout| {
+                    layout
+                        .parts
+                        .iter()
+                        .any(|p| blocks.id(&p.part).is_some_and(|id| id == hit_id))
                 })
-                .map(|(_, d)| d.name.clone())
-        })
-    {
+            })
+            .map(|(_, d)| d.name.clone())
+    }) {
         let Some(master_id) = blocks.id(&master_name) else {
             return (hit_id, vec![(hit, hit_id)]);
         };
-        let layout = blocks
-            .0
-            .def(master_id)
-            .and_then(|d| d.multiblock.clone());
+        let layout = blocks.0.def(master_id).and_then(|d| d.multiblock.clone());
         if let Some(layout) = layout {
             for facing in [
                 exsolis_common::Facing::North,
@@ -629,8 +641,7 @@ fn break_cells(
                         continue;
                     }
                     let o = facing.rotate_offset(part.offset);
-                    let master_pos =
-                        BlockPos::new(hit.x - o[0], hit.y - o[1], hit.z - o[2]);
+                    let master_pos = BlockPos::new(hit.x - o[0], hit.y - o[1], hit.z - o[2]);
                     if read_cell(world, master_pos) != Some(master_id) {
                         continue;
                     }
@@ -665,7 +676,8 @@ fn break_cells(
 /// A block entity's transform is the block's own position. Yaw is derived
 /// from the position hash so a chest consistently faces one of four
 /// directions instead of every chest pointing the same way.
-fn block_entity_state(pos: exsolis_common::BlockPos) -> EntityState {    EntityState {
+fn block_entity_state(pos: exsolis_common::BlockPos) -> EntityState {
+    EntityState {
         x: pos.x as f32 + 0.5,
         y: pos.y as f32,
         z: pos.z as f32 + 0.5,
@@ -688,6 +700,7 @@ pub(crate) fn handle_break_block(
     blocks: Res<ServerBlocks>,
     mut applied: MessageWriter<BreakBlockApplied>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
 ) {
     for ev in events.read() {
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
@@ -740,7 +753,14 @@ pub(crate) fn handle_break_block(
         for (pos, _) in &cells {
             let (coord, idx) = world_to_chunk(*pos);
             if !apply_and_broadcast(
-                coord, idx, AIR_ID, *pos, &mut world, &mut outgoing, &loaded_by, &blocks,
+                coord,
+                idx,
+                AIR_ID,
+                *pos,
+                &mut world,
+                &mut outgoing,
+                &loaded_by,
+                &blocks,
             ) {
                 warn!("[BreakBlock] apply failed for multiblock cell {pos:?}");
                 ok = false;
@@ -775,7 +795,14 @@ pub(crate) fn handle_break_block(
             if let Ok(mut inventory) = inventories.get_mut(entity) {
                 inventory.add_item(drop_id, 1);
                 let inv = inventory.clone();
-                send_inventory_sync(ev.player_id, &inv, &blocks, &mut outgoing, &mut hotbar_log);
+                send_inventory_sync(
+                    ev.player_id,
+                    &inv,
+                    &blocks,
+                    &mut outgoing,
+                    &mut hotbar_log,
+                    &mut ui_state,
+                );
             }
             applied.write(BreakBlockApplied {
                 player_id: ev.player_id,

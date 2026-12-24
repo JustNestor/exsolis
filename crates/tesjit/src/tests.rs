@@ -176,7 +176,12 @@ fn import_type_unknown_component_is_an_error() {
         .unwrap();
     let errors = jit.compile(src).unwrap_err();
     assert!(!errors.0.is_empty());
-    assert!(errors.0.iter().any(|e| e.to_string().contains("not registered")));
+    assert!(
+        errors
+            .0
+            .iter()
+            .any(|e| e.to_string().contains("not registered"))
+    );
 }
 
 #[test]
@@ -1522,11 +1527,8 @@ fn struct_layout_repr_c_offsets() {
 fn struct_layout_padding_and_align() {
     use crate::ty::{StructLayout, Ty};
     // { u8, i32 } → offset 0, pad to 4, offset 4; size 8, align 4
-    let layout = StructLayout::repr_c(
-        "Padded",
-        vec![("a".into(), Ty::U8), ("b".into(), Ty::I32)],
-    )
-    .expect("layout");
+    let layout = StructLayout::repr_c("Padded", vec![("a".into(), Ty::U8), ("b".into(), Ty::I32)])
+        .expect("layout");
     assert_eq!(layout.fields[0].offset, 0);
     assert_eq!(layout.fields[1].offset, 4);
     assert_eq!(layout.size, 8);
@@ -1548,21 +1550,12 @@ fn non_pod_struct_rejected_for_component() {
 #[test]
 fn layout_hash_stable() {
     use crate::ty::{StructLayout, Ty};
-    let a = StructLayout::repr_c(
-        "Vel",
-        vec![("dx".into(), Ty::F32), ("dy".into(), Ty::F32)],
-    )
-    .unwrap();
-    let b = StructLayout::repr_c(
-        "Vel",
-        vec![("dx".into(), Ty::F32), ("dy".into(), Ty::F32)],
-    )
-    .unwrap();
-    let c = StructLayout::repr_c(
-        "Vel",
-        vec![("dx".into(), Ty::F64), ("dy".into(), Ty::F64)],
-    )
-    .unwrap();
+    let a =
+        StructLayout::repr_c("Vel", vec![("dx".into(), Ty::F32), ("dy".into(), Ty::F32)]).unwrap();
+    let b =
+        StructLayout::repr_c("Vel", vec![("dx".into(), Ty::F32), ("dy".into(), Ty::F32)]).unwrap();
+    let c =
+        StructLayout::repr_c("Vel", vec![("dx".into(), Ty::F64), ("dy".into(), Ty::F64)]).unwrap();
     assert_eq!(a.layout_hash(), b.layout_hash());
     assert_ne!(a.layout_hash(), c.layout_hash());
 }
@@ -1588,21 +1581,15 @@ fn host_registry_component_layout_hash_changes() {
     let mut reg = HostRegistry::new();
     let h0 = reg.component_layout_hash();
 
-    let layout = StructLayout::repr_c(
-        "Pos",
-        vec![("x".into(), Ty::F32), ("y".into(), Ty::F32)],
-    )
-    .unwrap();
+    let layout =
+        StructLayout::repr_c("Pos", vec![("x".into(), Ty::F32), ("y".into(), Ty::F32)]).unwrap();
     reg.insert_component("Pos", Arc::new(layout));
     let h1 = reg.component_layout_hash();
     assert_ne!(h0, h1);
 
     // Same layout again → same hash.
-    let layout2 = StructLayout::repr_c(
-        "Pos",
-        vec![("x".into(), Ty::F32), ("y".into(), Ty::F32)],
-    )
-    .unwrap();
+    let layout2 =
+        StructLayout::repr_c("Pos", vec![("x".into(), Ty::F32), ("y".into(), Ty::F32)]).unwrap();
     let mut reg2 = HostRegistry::new();
     reg2.insert_component("Pos", Arc::new(layout2));
     assert_eq!(reg.component_layout_hash(), reg2.component_layout_hash());
@@ -1614,11 +1601,26 @@ fn signature_hash_stable() {
     use crate::ty::Ty;
 
     let mut a = HostRegistry::new();
-    a.insert(HostFn::new("log", vec![Ty::F64], Ty::Void, std::ptr::null()));
+    a.insert(HostFn::new(
+        "log",
+        vec![Ty::F64],
+        Ty::Void,
+        std::ptr::null(),
+    ));
     let mut b = HostRegistry::new();
-    b.insert(HostFn::new("log", vec![Ty::F64], Ty::Void, std::ptr::null()));
+    b.insert(HostFn::new(
+        "log",
+        vec![Ty::F64],
+        Ty::Void,
+        std::ptr::null(),
+    ));
     assert_eq!(a.signature_hash(), b.signature_hash());
 
-    b.insert(HostFn::new("send", vec![Ty::Str], Ty::Void, std::ptr::null()));
+    b.insert(HostFn::new(
+        "send",
+        vec![Ty::Str],
+        Ty::Void,
+        std::ptr::null(),
+    ));
     assert_ne!(a.signature_hash(), b.signature_hash());
 }

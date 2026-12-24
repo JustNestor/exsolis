@@ -14,12 +14,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bevy_ecs::prelude::*;
 use bevy_ecs::component::ComponentId;
+use bevy_ecs::prelude::*;
 use criterion::{Criterion, criterion_group, criterion_main};
 
-use tesjit::runtime::DEFAULT_FUEL;
 use tesjit::JitBuilder;
+use tesjit::runtime::DEFAULT_FUEL;
 
 const N: usize = 100_000;
 const DT_F32: f32 = 0.016;
@@ -35,11 +35,7 @@ struct Seed(f32);
 fn build_world() -> World {
     let mut world = World::new();
     for i in 0..N {
-        world.spawn((
-            Pos(i as f32 * 0.1),
-            Vel(1.0),
-            Seed(i as f32),
-        ));
+        world.spawn((Pos(i as f32 * 0.1), Vel(1.0), Seed(i as f32)));
     }
     world
 }
@@ -112,12 +108,12 @@ fn build_kernel() -> Kernel {
     flag_builder.set("use_colocated_libcalls", "false").unwrap();
     flag_builder.set("is_pic", "false").unwrap();
     let flags = cranelift_codegen::settings::Flags::new(flag_builder);
-    let isa = cranelift_native::builder()
-        .unwrap()
-        .finish(flags)
-        .unwrap();
+    let isa = cranelift_native::builder().unwrap().finish(flags).unwrap();
     let target: TargetFrontendConfig = isa.frontend_config();
-    let mut module = JITModule::new(JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
+    let mut module = JITModule::new(JITBuilder::with_isa(
+        isa,
+        cranelift_module::default_libcall_names(),
+    ));
 
     let mut sig = module.make_signature();
     sig.params.push(AbiParam::new(types::I64));
@@ -179,10 +175,7 @@ fn build_kernel() -> Kernel {
     let ptr = module.get_finalized_function(func_id);
     // SAFETY: signature matches KernelFn exactly.
     let f: KernelFn = unsafe { std::mem::transmute(ptr) };
-    Kernel {
-        _module: module,
-        f,
-    }
+    Kernel { _module: module, f }
 }
 
 // ── (d) PlayerRow replication ────────────────────────────────────────────
@@ -262,8 +255,7 @@ fn bench_spike(c: &mut Criterion) {
                 for mut fem in qs.iter_mut(&mut world) {
                     // Copy out first: the read borrows `fem`, the write
                     // needs it mutably.
-                    let vv: f32 =
-                        unsafe { *fem.get_by_id(vel).unwrap().deref::<f32>() };
+                    let vv: f32 = unsafe { *fem.get_by_id(vel).unwrap().deref::<f32>() };
                     let mut p = fem.get_mut_by_id(pos).unwrap();
                     unsafe {
                         let px = p.as_mut().deref_mut::<f32>();
@@ -314,12 +306,7 @@ fn bench_spike(c: &mut Criterion) {
         group.bench_function("c2_cranelift", |b| {
             b.iter(|| unsafe {
                 for c in &chunks {
-                    (kernel.f)(
-                        c.len as i64,
-                        c.px as i64,
-                        c.vx as i64,
-                        DT_F32,
-                    );
+                    (kernel.f)(c.len as i64, c.px as i64, c.vx as i64, DT_F32);
                 }
             })
         });
@@ -346,12 +333,9 @@ fn bench_spike(c: &mut Criterion) {
                     };
                 }
                 // jit loop
-                pr.compiled
-                    .runtime()
-                    .reset_fuel(DEFAULT_FUEL);
+                pr.compiled.runtime().reset_fuel(DEFAULT_FUEL);
                 unsafe {
-                    let step: extern "C" fn(i32, i32) =
-                        pr.compiled.get("step").unwrap();
+                    let step: extern "C" fn(i32, i32) = pr.compiled.get("step").unwrap();
                     step(region as i32, N as i32);
                 }
                 // write-back

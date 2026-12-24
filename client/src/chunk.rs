@@ -62,17 +62,17 @@ impl Chunk {
 /// fall back to magenta so missing defs are easy to spot.
 pub fn block_color(block: BlockId) -> [f32; 3] {
     match block {
-        0 => [0.0, 0.0, 0.0], // air, never actually emitted
-        1 => [0.5, 0.5, 0.5], // stone
-        2 => [0.45, 0.3, 0.18], // dirt
-        3 => [0.25, 0.65, 0.25], // grass
-        4 => [0.87, 0.8, 0.55], // sand
-        5 => [0.15, 0.4, 0.8], // water
-        6 => [0.95, 0.95, 0.97], // snow
-        7 => [0.75, 0.9, 0.95], // glass
-        8 => [0.4, 0.27, 0.13], // log
-        9 => [0.15, 0.45, 0.12], // leaves
+        0 => [0.0, 0.0, 0.0],     // air, never actually emitted
+        1 => [0.5, 0.5, 0.5],     // stone
+        2 => [0.45, 0.3, 0.18],   // dirt
+        3 => [0.25, 0.65, 0.25],  // grass
+        4 => [0.87, 0.8, 0.55],   // sand
+        5 => [0.15, 0.4, 0.8],    // water
+        6 => [0.95, 0.95, 0.97],  // snow
+        7 => [0.75, 0.9, 0.95],   // glass
+        8 => [0.4, 0.27, 0.13],   // log
+        9 => [0.15, 0.45, 0.12],  // leaves
         10 => [0.55, 0.38, 0.22], // chest
-        _ => [1.0, 0.0, 1.0], // unknown/modded: magenta
+        _ => [1.0, 0.0, 1.0],     // unknown/modded: magenta
     }
 }

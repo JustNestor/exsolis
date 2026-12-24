@@ -68,11 +68,7 @@ struct Stats {
     sum: f64,
 }
 
-fn f32_layout(
-    name: &str,
-    size: u64,
-    fields: &[(&str, u64)],
-) -> Arc<tesjit::StructLayout> {
+fn f32_layout(name: &str, size: u64, fields: &[(&str, u64)]) -> Arc<tesjit::StructLayout> {
     let fields = fields
         .iter()
         .map(|(n, off)| tesjit::StructField {
@@ -328,8 +324,7 @@ fn query_benches(c: &mut Criterion) {
         // ── baselines ──────────────────────────────────────────────────
         {
             let mut world = build_world(n);
-            let mut particles =
-                bevy_ecs::query::QueryState::<&Particle>::new(&mut world);
+            let mut particles = bevy_ecs::query::QueryState::<&Particle>::new(&mut world);
             let id = BenchmarkId::new("native/readonly_sum", n);
             group.bench_with_input(id.clone(), &n, |b, _| {
                 b.iter(|| {
@@ -343,11 +338,9 @@ fn query_benches(c: &mut Criterion) {
         }
         {
             let mut world = build_world(n);
-            let mut particles =
-                bevy_ecs::query::QueryState::<&mut Particle>::new(&mut world);
-            let mut embers = bevy_ecs::query::QueryState::<&mut Lifetime, With<Burning>>::new(
-                &mut world,
-            );
+            let mut particles = bevy_ecs::query::QueryState::<&mut Particle>::new(&mut world);
+            let mut embers =
+                bevy_ecs::query::QueryState::<&mut Lifetime, With<Burning>>::new(&mut world);
             let id = BenchmarkId::new("native/full_tick", n);
             group.bench_with_input(id.clone(), &n, |b, _| {
                 b.iter(|| {
@@ -464,7 +457,10 @@ fn query_benches(c: &mut Criterion) {
                     (&mut stats as *mut Stats as usize) as i64,
                 );
                 assert!(stats.sum > 0.0, "full kernel did no work");
-                assert!(integrate_plus_aged.runtime().trap().is_none(), "full trapped");
+                assert!(
+                    integrate_plus_aged.runtime().trap().is_none(),
+                    "full trapped"
+                );
             }
             group.bench_with_input(id.clone(), &n, |b, _| {
                 b.iter(|| {
@@ -506,8 +502,10 @@ fn query_benches(c: &mut Criterion) {
                         .storages()
                         .tables
                         .iter()
-                        .find_map(|t| unsafe { t.get_data_slice_for::<Particle>(particle) }
-                            .map(|s| unsafe { &mut *s[0].get() }))
+                        .find_map(|t| {
+                            unsafe { t.get_data_slice_for::<Particle>(particle) }
+                                .map(|s| unsafe { &mut *s[0].get() })
+                        })
                         .unwrap();
                     vx0.vx = 1.0;
                     let before_x = vx0.vx;

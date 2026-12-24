@@ -374,7 +374,12 @@ pub fn resolve(kind: WidgetKind, attrs: &Attrs, warnings: &mut Vec<String>) -> R
             Val::Px(px) => Some(px),
             _ => None,
         }),
-        virtual_overscan: get("overscan", |s| s.trim().parse::<usize>().ok(), attrs, warnings),
+        virtual_overscan: get(
+            "overscan",
+            |s| s.trim().parse::<usize>().ok(),
+            attrs,
+            warnings,
+        ),
     }
 }
 

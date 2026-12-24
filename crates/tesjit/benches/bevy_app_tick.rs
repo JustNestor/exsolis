@@ -180,9 +180,7 @@ fn stats_layout() -> Arc<tesjit::StructLayout> {
 }
 
 fn burning_layout() -> Arc<tesjit::StructLayout> {
-    Arc::new(
-        tesjit::StructLayout::from_parts("Burning", vec![], 0, 1).unwrap(),
-    )
+    Arc::new(tesjit::StructLayout::from_parts("Burning", vec![], 0, 1).unwrap())
 }
 
 // ── host-side descriptor scan (what the server's QueryPlan::fill does) ────
@@ -382,11 +380,7 @@ fn app_benches(c: &mut Criterion) {
                         (&ember_input as *const tesjit::abi::QueryInput as usize) as i64,
                         // Reuse the app's own Stats resource, like the
                         // server hands systems their resource by pointer.
-                        (ts_app
-                            .world_mut()
-                            .resource_mut::<Stats>()
-                            .as_mut() as *mut Stats
-                            as usize)
+                        (ts_app.world_mut().resource_mut::<Stats>().as_mut() as *mut Stats as usize)
                             as i64,
                     );
                     black_box(ts_app.world().resource::<Stats>().sum)
@@ -418,8 +412,7 @@ fn app_benches(c: &mut Criterion) {
                     run_ts(
                         (&all_input as *const tesjit::abi::QueryInput as usize) as i64,
                         (&ember_input as *const tesjit::abi::QueryInput as usize) as i64,
-                        (app.world_mut().resource_mut::<Stats>().as_mut() as *mut Stats
-                            as usize)
+                        (app.world_mut().resource_mut::<Stats>().as_mut() as *mut Stats as usize)
                             as i64,
                     );
                     black_box(app.world().resource::<Stats>().sum)

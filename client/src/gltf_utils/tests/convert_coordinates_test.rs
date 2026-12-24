@@ -46,7 +46,7 @@ fn test_convert_gltf_matrix() {
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    
+
     let engine_mat = convert_gltf_matrix(&gltf_matrix);
     // Identity matrix in glTF converts to identity in engine (C * I * C = I since C = C^-1)
     assert_eq!(engine_mat, Mat4::IDENTITY);
@@ -66,10 +66,12 @@ fn an_identity_rotation_survives_conjugation() {
         convert_gltf_transform(&[1.0, 2.0, 3.0], &[0.0, 0.0, 0.0, 1.0], &[1.0, 1.0, 1.0]);
     assert_eq!(converted.w_axis, Vec4::new(-1.0, 2.0, -3.0, 1.0));
     // No rotation introduced by the conversion itself.
-    assert!(converted
-        .to_scale_rotation_translation()
-        .1
-        .abs_diff_eq(Quat::IDENTITY, 1e-6));
+    assert!(
+        converted
+            .to_scale_rotation_translation()
+            .1
+            .abs_diff_eq(Quat::IDENTITY, 1e-6)
+    );
 }
 
 /// The matrix and decomposed paths must agree, otherwise the two encodings of
@@ -113,9 +115,9 @@ fn test_convert_gltf_transform() {
     let translation = [1.0, 2.0, 3.0];
     let rotation = [0.0, 0.0, 0.0, 1.0]; // Identity quaternion
     let scale = [1.0, 1.0, 1.0];
-    
+
     let mat = convert_gltf_transform(&translation, &rotation, &scale);
-    
+
     // Translation should be converted
     assert_eq!(mat.w_axis.x, -1.0);
     assert_eq!(mat.w_axis.y, 2.0);
@@ -128,9 +130,9 @@ fn test_convert_gltf_transform_with_rotation() {
     let translation = [0.0, 0.0, 0.0];
     let rotation = [0.0, 0.70710677, 0.0, 0.70710677]; // 90 deg around Y
     let scale = [1.0, 1.0, 1.0];
-    
+
     let mat = convert_gltf_transform(&translation, &rotation, &scale);
-    
+
     // The rotation should be properly converted
     // In glTF: +Z forward, in engine: -Z forward
     // A 90deg Y rotation in glTF points +X to +Z

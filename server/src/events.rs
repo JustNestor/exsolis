@@ -1,6 +1,6 @@
-use crate::entities::{DespawnEntityRequest, SpawnEntityRequest, SpawnExtra};
 use crate::blocks::ServerBlocks;
 use crate::creative::CreativeGiveRequested;
+use crate::entities::{DespawnEntityRequest, SpawnEntityRequest, SpawnExtra};
 use crate::interaction::{
     BreakBlockRequested, PlaceBlockRequested, SelectHotbarRequested, UseBlockRequested,
 };

@@ -120,23 +120,21 @@ pub fn parse_bbmodel(text: &str, path: &Path) -> Result<(BbModel, BbLoadReport),
             tex_names.push(key.clone());
             tex_dims.push((w.max(1), h.max(1)));
             match t.get("source").and_then(|v| v.as_str()).unwrap_or("") {
-                s if s.starts_with("data:") => {
-                    match decode_data_url(s) {
-                        Some((rw, rh, rgba)) => {
-                            report.textures_embedded += 1;
-                            textures.push(BbTextureImage {
-                                name: key,
-                                width: rw,
-                                height: rh,
-                                rgba,
-                            });
-                        }
-                        None => {
-                            report.textures_external += 1;
-                            external.push(key);
-                        }
+                s if s.starts_with("data:") => match decode_data_url(s) {
+                    Some((rw, rh, rgba)) => {
+                        report.textures_embedded += 1;
+                        textures.push(BbTextureImage {
+                            name: key,
+                            width: rw,
+                            height: rh,
+                            rgba,
+                        });
                     }
-                }
+                    None => {
+                        report.textures_external += 1;
+                        external.push(key);
+                    }
+                },
                 _ => {
                     report.textures_external += 1;
                     external.push(key);
@@ -747,7 +745,11 @@ mod tests {
                 report.quads,
                 report.tris,
                 report.textures_embedded,
-                report.animations.iter().map(|a| (a.name.clone(), a.bones.len())).collect::<Vec<_>>(),
+                report
+                    .animations
+                    .iter()
+                    .map(|a| (a.name.clone(), a.bones.len()))
+                    .collect::<Vec<_>>(),
             );
             assert!(
                 !model.baked.is_empty(),

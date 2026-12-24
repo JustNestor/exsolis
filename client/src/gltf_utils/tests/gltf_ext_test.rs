@@ -4,12 +4,27 @@ use crate::gltf_utils::gltf_ext::*;
 
 #[test]
 fn test_primitive_topology() {
-    assert_eq!(mesh::primitive_topology(gltf::mesh::Mode::Triangles).unwrap(), PrimitiveTopology::TriangleList);
-    assert_eq!(mesh::primitive_topology(gltf::mesh::Mode::TriangleStrip).unwrap(), PrimitiveTopology::TriangleStrip);
-    assert_eq!(mesh::primitive_topology(gltf::mesh::Mode::Lines).unwrap(), PrimitiveTopology::LineList);
-    assert_eq!(mesh::primitive_topology(gltf::mesh::Mode::LineStrip).unwrap(), PrimitiveTopology::LineStrip);
-    assert_eq!(mesh::primitive_topology(gltf::mesh::Mode::Points).unwrap(), PrimitiveTopology::PointList);
-    
+    assert_eq!(
+        mesh::primitive_topology(gltf::mesh::Mode::Triangles).unwrap(),
+        PrimitiveTopology::TriangleList
+    );
+    assert_eq!(
+        mesh::primitive_topology(gltf::mesh::Mode::TriangleStrip).unwrap(),
+        PrimitiveTopology::TriangleStrip
+    );
+    assert_eq!(
+        mesh::primitive_topology(gltf::mesh::Mode::Lines).unwrap(),
+        PrimitiveTopology::LineList
+    );
+    assert_eq!(
+        mesh::primitive_topology(gltf::mesh::Mode::LineStrip).unwrap(),
+        PrimitiveTopology::LineStrip
+    );
+    assert_eq!(
+        mesh::primitive_topology(gltf::mesh::Mode::Points).unwrap(),
+        PrimitiveTopology::PointList
+    );
+
     // Unsupported mode
     assert!(mesh::primitive_topology(gltf::mesh::Mode::TriangleFan).is_err());
 }
@@ -37,7 +52,10 @@ fn test_needs_tangents() {
 fn test_texture_sampler_default() {
     let settings = texture::SamplerSettings::default();
     assert_eq!(settings.mag_filter, gltf::texture::MagFilter::Linear);
-    assert_eq!(settings.min_filter, gltf::texture::MinFilter::LinearMipmapLinear);
+    assert_eq!(
+        settings.min_filter,
+        gltf::texture::MinFilter::LinearMipmapLinear
+    );
     assert_eq!(settings.wrap_s, gltf::texture::WrappingMode::Repeat);
     assert_eq!(settings.wrap_t, gltf::texture::WrappingMode::Repeat);
 }
@@ -67,7 +85,7 @@ fn test_node_transform_matrix() {
         [0.0, 0.0, 1.0, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    
+
     // We can't easily create a gltf::Node in isolation
     // This test would need a proper glTF document
 }

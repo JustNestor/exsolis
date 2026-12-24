@@ -187,7 +187,9 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
         let fuel = Self::fuel_check(module, sigs, &mut builder);
         let guards_ok = builder.ins().band(depth_ok, fuel);
         let body_block = builder.create_block();
-        builder.ins().brif(guards_ok, body_block, &[], trap_block, &[]);
+        builder
+            .ins()
+            .brif(guards_ok, body_block, &[], trap_block, &[]);
         builder.switch_to_block(body_block);
         builder.seal_block(body_block);
 

@@ -633,7 +633,10 @@ fn walk(
     let quad_visible = if let Some(c) = clip {
         let right = rect[0] + rect[2];
         let bottom = rect[1] + rect[3];
-        !(right < c.clip.min.x || rect[0] > c.clip.max.x || bottom < c.clip.min.y || rect[1] > c.clip.max.y)
+        !(right < c.clip.min.x
+            || rect[0] > c.clip.max.x
+            || bottom < c.clip.min.y
+            || rect[1] > c.clip.max.y)
     } else {
         true
     };

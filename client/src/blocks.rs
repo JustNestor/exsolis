@@ -46,13 +46,62 @@ pub fn mc_flags(name: &str) -> (bool, bool) {
         return (false, true);
     }
     for key in [
-        "glass", "leaves", "ice", "slime", "honey", "sapling", "flower", "crop", "cross",
-        "torch", "rail", "ladder", "vine", "fern", "mushroom", "cactus", "sugar_cane",
-        "lily", "scaffolding", "lantern", "chain", "bars", "pane", "door", "trapdoor",
-        "fence", "wall", "sign", "banner", "grate", "bulb", "azalea", "allium", "tulip",
-        "daisy", "poppy", "dandelion", "orchid", "bluet", "cornflower", "roots", "sprouts",
-        "fungus", "wart", "melon_stem", "pumpkin_stem", "candle", "cake", "carpet",
-        "button", "lever", "hook", "plate", "snow", "carpet", "moss",
+        "glass",
+        "leaves",
+        "ice",
+        "slime",
+        "honey",
+        "sapling",
+        "flower",
+        "crop",
+        "cross",
+        "torch",
+        "rail",
+        "ladder",
+        "vine",
+        "fern",
+        "mushroom",
+        "cactus",
+        "sugar_cane",
+        "lily",
+        "scaffolding",
+        "lantern",
+        "chain",
+        "bars",
+        "pane",
+        "door",
+        "trapdoor",
+        "fence",
+        "wall",
+        "sign",
+        "banner",
+        "grate",
+        "bulb",
+        "azalea",
+        "allium",
+        "tulip",
+        "daisy",
+        "poppy",
+        "dandelion",
+        "orchid",
+        "bluet",
+        "cornflower",
+        "roots",
+        "sprouts",
+        "fungus",
+        "wart",
+        "melon_stem",
+        "pumpkin_stem",
+        "candle",
+        "cake",
+        "carpet",
+        "button",
+        "lever",
+        "hook",
+        "plate",
+        "snow",
+        "carpet",
+        "moss",
     ] {
         if b.contains(key) {
             return (true, true);
@@ -113,7 +162,10 @@ impl Plugin for BlocksPlugin {
                     added += 1;
                 }
             }
-            bevy_log::info!("ClientBlocks: +{added} thaumcraft props from {}", tc.display());
+            bevy_log::info!(
+                "ClientBlocks: +{added} thaumcraft props from {}",
+                tc.display()
+            );
         }
         // Generic multiblock parts + layouts (doors, beds) and items.
         // Same generation rule as the server => same ids.

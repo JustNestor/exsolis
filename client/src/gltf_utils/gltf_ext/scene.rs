@@ -1,10 +1,10 @@
 //! Scene graph helpers from glTF.
 
-use std::collections::{HashMap, HashSet};
-use fixedbitset::FixedBitSet;
-use gltf::scene::Node;
 use crate::gltf_utils::convert_coordinates::{convert_gltf_matrix, convert_gltf_transform};
+use fixedbitset::FixedBitSet;
 use glam::{Mat4, Quat, Vec3};
+use gltf::scene::Node;
+use std::collections::{HashMap, HashSet};
 
 /// Checks all glTF nodes for cycles, starting at the scene root.
 pub fn check_for_cycles(document: &gltf::Document) -> Result<(), String> {
@@ -82,16 +82,12 @@ fn compute_world_recursive(nodes: &[Node], index: usize, parent_world: Mat4, wor
 /// Returns the local transform of a glTF node.
 pub fn node_transform(node: &Node) -> Mat4 {
     match node.transform() {
-        gltf::scene::Transform::Matrix { matrix } => {
-            convert_gltf_matrix(&matrix)
-        }
+        gltf::scene::Transform::Matrix { matrix } => convert_gltf_matrix(&matrix),
         gltf::scene::Transform::Decomposed {
             translation,
             rotation,
             scale,
-        } => {
-            convert_gltf_transform(&translation, &rotation, &scale)
-        }
+        } => convert_gltf_transform(&translation, &rotation, &scale),
     }
 }
 
@@ -118,18 +114,21 @@ fn collect_path_recursive(
     paths: &mut HashMap<usize, Vec<String>>,
     visited: &mut HashSet<usize>,
 ) {
-    let name = node.name().map(ToString::to_string).unwrap_or_else(|| format!("Node{}", node.index()));
+    let name = node
+        .name()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("Node{}", node.index()));
     current_path.push(name.clone());
     visited.insert(node.index());
-    
+
     paths.insert(node.index(), current_path.clone());
-    
+
     for child in node.children() {
         if !visited.contains(&child.index()) {
             collect_path_recursive(&child, current_path, paths, visited);
         }
     }
-    
+
     current_path.pop();
     visited.remove(&node.index());
 }
@@ -137,7 +136,7 @@ fn collect_path_recursive(
 /// Skin data extracted from glTF
 #[derive(Debug, Clone)]
 pub struct SkinData {
-    pub joints: Vec<usize>,           // Node indices of joints
+    pub joints: Vec<usize>,               // Node indices of joints
     pub inverse_bind_matrices: Vec<Mat4>, // Inverse bind matrices
 }
 

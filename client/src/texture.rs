@@ -406,7 +406,10 @@ fn setup_textures(
             discovered.push((format!("minecraft/{key}"), path));
         }
         if n > 0 {
-            bevy_log::info!("TextureManager: +{n} MC pack textures from {}", tex_base.display());
+            bevy_log::info!(
+                "TextureManager: +{n} MC pack textures from {}",
+                tex_base.display()
+            );
         }
     }
 
@@ -442,7 +445,9 @@ fn setup_textures(
         let mut anim: Option<AnimFrames> = None;
         let mut image_data = full;
         let (mut width, mut height) = (full_w, full_h);
-        if let Some(meta) = mc.as_ref().and_then(|m| m.anims.iter().find(|a| a.texture == key))
+        if let Some(meta) = mc
+            .as_ref()
+            .and_then(|m| m.anims.iter().find(|a| a.texture == key))
             && meta.frame_count > 1
             && full_h >= full_w
             && full_h % meta.frame_count as u32 == 0
@@ -558,7 +563,9 @@ fn setup_textures(
                     format: vulkano::format::Format::R8G8B8A8_UNORM,
                     extent: [width, height, 1],
                     mip_levels,
-                    usage: ImageUsage::TRANSFER_SRC | ImageUsage::TRANSFER_DST | ImageUsage::SAMPLED,
+                    usage: ImageUsage::TRANSFER_SRC
+                        | ImageUsage::TRANSFER_DST
+                        | ImageUsage::SAMPLED,
                     ..Default::default()
                 },
                 &AllocationCreateInfo::default(),
@@ -770,11 +777,8 @@ fn tick_block_anims(
                 for &i in &due {
                     let entry = &anims.entries[i];
                     let bytes = &entry.frames[entry.current];
-                    tcx.try_write_buffer::<[u8]>(
-                        entry.staging_id,
-                        0..bytes.len() as u64,
-                    )?
-                    .copy_from_slice(bytes);
+                    tcx.try_write_buffer::<[u8]>(entry.staging_id, 0..bytes.len() as u64)?
+                        .copy_from_slice(bytes);
                     cbf.copy_buffer_to_image(&CopyBufferToImageInfo {
                         src_buffer: entry.staging_id,
                         dst_image: entry.image_id,

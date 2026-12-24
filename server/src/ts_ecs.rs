@@ -674,9 +674,9 @@ impl QueryPlan {
                 term.component
                     .is_none_or(|component| archetype.contains(component))
             }) && self.filters.iter().all(|(component, kind)| match kind {
-                QueryFilterKind::With
-                | QueryFilterKind::Added
-                | QueryFilterKind::Changed => archetype.contains(*component),
+                QueryFilterKind::With | QueryFilterKind::Added | QueryFilterKind::Changed => {
+                    archetype.contains(*component)
+                }
                 QueryFilterKind::Without => !archetype.contains(*component),
             }) {
                 let id = archetype.table_id();
@@ -815,7 +815,10 @@ impl QueryPlan {
                         }
                     } else {
                         let base = unsafe {
-                            buffer.entity_bits.as_mut_ptr().add(entity_base + entity_offset)
+                            buffer
+                                .entity_bits
+                                .as_mut_ptr()
+                                .add(entity_base + entity_offset)
                         };
                         buffer.columns.push(base as usize as u64);
                     }

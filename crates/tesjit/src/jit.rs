@@ -335,13 +335,15 @@ impl Jit {
         self.frame_loads.clear();
         for f in &module.functions {
             if !f.frame_loads.is_empty() {
-                self.frame_loads.insert(f.name.clone(), f.frame_loads.clone());
+                self.frame_loads
+                    .insert(f.name.clone(), f.frame_loads.clone());
             }
         }
         // Register mod component layouts on the host registry so signature
         // checks and reload hashing see them.
         for c in &module.components {
-            self.host.insert_component(c.name.clone(), Arc::clone(&c.layout));
+            self.host
+                .insert_component(c.name.clone(), Arc::clone(&c.layout));
         }
 
         self.sigs.clear();
@@ -449,7 +451,11 @@ impl Jit {
         }
         let component_layout_hash = {
             let mut h: u64 = 0xcbf29ce484222325;
-            let mut entries: Vec<_> = self.components.iter().map(|c| (&c.name, c.layout.layout_hash())).collect();
+            let mut entries: Vec<_> = self
+                .components
+                .iter()
+                .map(|c| (&c.name, c.layout.layout_hash()))
+                .collect();
             entries.sort_by(|a, b| a.0.cmp(b.0));
             for (name, lh) in entries {
                 for b in name.bytes() {

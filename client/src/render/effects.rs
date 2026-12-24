@@ -616,9 +616,7 @@ fn validate_manifest(manifest: &EffectManifest) -> Result<(), String> {
             (None, ActionMode::Spawn) => false,
             (None, _) => true,
         };
-        if !is_valid_mod_action_id(&action.id)
-            || !action_ids.insert(action.id.as_str())
-            || !pass_ok
+        if !is_valid_mod_action_id(&action.id) || !action_ids.insert(action.id.as_str()) || !pass_ok
         {
             return Err(format!("invalid or duplicate action route '{}'", action.id));
         }

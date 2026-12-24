@@ -134,7 +134,13 @@ impl BlockRegistry {
         r
     }
 
-    fn register(&mut self, name: &str, solid: bool, transparent: bool, block_entity: bool) -> BlockId {
+    fn register(
+        &mut self,
+        name: &str,
+        solid: bool,
+        transparent: bool,
+        block_entity: bool,
+    ) -> BlockId {
         // Air-family entries are never placeable and never listed.
         let air_like = is_air_like_name(name);
         self.register_full(
@@ -241,7 +247,13 @@ impl BlockRegistry {
 
     /// Register a hidden orientation part (`oak_stairs__facing=east…`):
     /// unplaceable directly, drops `master`, invisible in creative.
-    pub fn register_opart(&mut self, name: String, master: String, solid: bool, transparent: bool) -> BlockId {
+    pub fn register_opart(
+        &mut self,
+        name: String,
+        master: String,
+        solid: bool,
+        transparent: bool,
+    ) -> BlockId {
         self.register_full(
             &name.clone(),
             BlockDef {
@@ -331,10 +343,7 @@ impl BlockRegistry {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (BlockId, &BlockDef)> {
-        self.defs
-            .iter()
-            .enumerate()
-            .map(|(i, d)| (i as BlockId, d))
+        self.defs.iter().enumerate().map(|(i, d)| (i as BlockId, d))
     }
 
     pub fn is_air(&self, id: BlockId) -> bool {
@@ -442,7 +451,10 @@ pub fn orientation_parts(master: &str) -> Vec<(String, String, Vec<(String, Stri
     } else if base.ends_with("_log")
         || base.ends_with("_stem")
         || base.ends_with("_pillar")
-        || matches!(base, "hay_block" | "bone_block" | "basalt" | "polished_basalt")
+        || matches!(
+            base,
+            "hay_block" | "bone_block" | "basalt" | "polished_basalt"
+        )
     {
         for a in ["x", "y", "z"] {
             let state = vec![("axis".to_string(), a.to_string())];
@@ -451,11 +463,7 @@ pub fn orientation_parts(master: &str) -> Vec<(String, String, Vec<(String, Stri
     } else if base == "torch" {
         for f in ["north", "east", "south", "west"] {
             let state = vec![("facing".to_string(), f.to_string())];
-            out.push((
-                part_name(&state),
-                "minecraft:wall_torch".to_string(),
-                state,
-            ));
+            out.push((part_name(&state), "minecraft:wall_torch".to_string(), state));
         }
     }
     out
@@ -465,12 +473,7 @@ pub fn orientation_parts(master: &str) -> Vec<(String, String, Vec<(String, Stri
 /// facing and eye height. `eye_above` = eye is clearly above the target
 /// cell top (side clicks then land on the upper half — an approximation
 /// of the exact hit point MC uses).
-pub fn placement_pick(
-    master: &str,
-    face: Face,
-    facing: Facing,
-    eye_above: bool,
-) -> Option<String> {
+pub fn placement_pick(master: &str, face: Face, facing: Facing, eye_above: bool) -> Option<String> {
     let Some(base) = master.strip_prefix("minecraft:") else {
         return None;
     };
@@ -489,9 +492,7 @@ pub fn placement_pick(
             Facing::West => "west",
         };
         let h = if top_half { "top" } else { "bottom" };
-        return Some(format!(
-            "{master}__facing={f}__half={h}__shape=straight"
-        ));
+        return Some(format!("{master}__facing={f}__half={h}__shape=straight"));
     }
     if base.ends_with("_slab") {
         let t = if top_half { "top" } else { "bottom" };
@@ -500,7 +501,10 @@ pub fn placement_pick(
     if base.ends_with("_log")
         || base.ends_with("_stem")
         || base.ends_with("_pillar")
-        || matches!(base, "hay_block" | "bone_block" | "basalt" | "polished_basalt")
+        || matches!(
+            base,
+            "hay_block" | "bone_block" | "basalt" | "polished_basalt"
+        )
     {
         let a = match face {
             Face::Top | Face::Bottom => "y",
@@ -511,7 +515,7 @@ pub fn placement_pick(
     }
     if base == "torch" {
         match face {
-            Face::Top => return None, // floor torch = master default
+            Face::Top => return None,    // floor torch = master default
             Face::Bottom => return None, // nothing hangs from ceilings v1
             _ => {
                 // Wall torch facing = the clicked face direction.
@@ -533,10 +537,7 @@ pub fn placement_pick(
 /// placeable (barrier/light keep working through commands).
 pub fn is_air_like_name(name: &str) -> bool {
     let base = name.split(':').next_back().unwrap_or(name);
-    matches!(
-        base,
-        "air" | "cave_air" | "void_air" | "barrier" | "light"
-    )
+    matches!(base, "air" | "cave_air" | "void_air" | "barrier" | "light")
 }
 
 // ---------------------------------------------------------------- block anim --
@@ -640,7 +641,9 @@ impl BlockAnimSet {
         from: BlockAnimState,
         to: BlockAnimState,
     ) -> Option<&BlockAnimTransition> {
-        self.transitions.iter().find(|t| t.from == from && t.to == to)
+        self.transitions
+            .iter()
+            .find(|t| t.from == from && t.to == to)
     }
 }
 
@@ -691,12 +694,16 @@ impl BlockAnimCatalog {
             let mut clips = HashMap::new();
             if let Some(clips_obj) = set.get("clips").and_then(|v| v.as_object()) {
                 for (state, clip) in clips_obj {
-                    let Some(clip) = clip.as_object() else { continue };
-                    let name = clip.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
-                    let duration = clip
-                        .get("duration")
-                        .and_then(|d| d.as_f64())
-                        .unwrap_or(0.0) as f32;
+                    let Some(clip) = clip.as_object() else {
+                        continue;
+                    };
+                    let name = clip
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let duration =
+                        clip.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0) as f32;
                     if let Some(state) = BlockAnimState::parse(state) {
                         clips.insert(state, BlockAnimClip { name, duration });
                     }
@@ -706,14 +713,14 @@ impl BlockAnimCatalog {
             if let Some(trs) = set.get("transitions").and_then(|v| v.as_array()) {
                 for t in trs {
                     let Some(t) = t.as_object() else { continue };
-                    let Some(from) = BlockAnimState::parse(
-                        t.get("from").and_then(|v| v.as_str()).unwrap_or(""),
-                    ) else {
+                    let Some(from) =
+                        BlockAnimState::parse(t.get("from").and_then(|v| v.as_str()).unwrap_or(""))
+                    else {
                         continue;
                     };
-                    let Some(to) = BlockAnimState::parse(
-                        t.get("to").and_then(|v| v.as_str()).unwrap_or(""),
-                    ) else {
+                    let Some(to) =
+                        BlockAnimState::parse(t.get("to").and_then(|v| v.as_str()).unwrap_or(""))
+                    else {
                         continue;
                     };
                     let duration = t.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0) as f32;
@@ -801,8 +808,8 @@ mod tests {
         // `(-sin yaw, -cos yaw)` with north = -Z, east = +X. If the two ever
         // disagree, beds/doors land on the wrong side and stairs turn around.
         for deg in [
-            -170.0f32, -130.0, -100.0, -80.0, -50.0, -20.0, 0.0, 20.0, 50.0, 80.0, 100.0,
-            130.0, 170.0, 180.0, -180.0,
+            -170.0f32, -130.0, -100.0, -80.0, -50.0, -20.0, 0.0, 20.0, 50.0, 80.0, 100.0, 130.0,
+            170.0, 180.0, -180.0,
         ] {
             let yaw = deg.to_radians();
             let (fx, fz) = (-yaw.sin(), -yaw.cos());
@@ -843,8 +850,14 @@ mod tests {
             placement_pick("minecraft:torch", Face::Front, Facing::North, false),
             Some("minecraft:wall_torch__facing=south".to_string())
         );
-        assert_eq!(placement_pick("minecraft:torch", Face::Top, Facing::North, false), None);
-        assert_eq!(placement_pick("minecraft:stone", Face::Top, Facing::North, false), None);
+        assert_eq!(
+            placement_pick("minecraft:torch", Face::Top, Facing::North, false),
+            None
+        );
+        assert_eq!(
+            placement_pick("minecraft:stone", Face::Top, Facing::North, false),
+            None
+        );
     }
 
     #[test]
@@ -924,7 +937,13 @@ mod tests {
         assert!(r.def(master).unwrap().placeable);
         assert!(!r.def(part).unwrap().placeable);
         assert_eq!(r.master_for_part("minecraft:oak_door_top"), Some(master));
-        assert!(!r.creative_names().contains(&"minecraft:oak_door_top".to_string()));
-        assert!(r.creative_names().contains(&"minecraft:oak_door".to_string()));
+        assert!(
+            !r.creative_names()
+                .contains(&"minecraft:oak_door_top".to_string())
+        );
+        assert!(
+            r.creative_names()
+                .contains(&"minecraft:oak_door".to_string())
+        );
     }
 }

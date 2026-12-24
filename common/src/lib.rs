@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub mod blocks;
 mod chunk_blocks;
@@ -220,7 +221,7 @@ pub enum ClientMessage {
     SelectHotbar(u8),
     SetRenderDistance(u8),
     /// A UI interaction. `ui_id` is the screen the server mounted with
-    /// `UiShow`, `element_id` the widget's `id` attribute (or an auto
+    /// `UiMount`, `element_id` the widget's `id` attribute (or an auto
     /// path like `#0.2.1` when it had none), `action` the raw `on-click`
     /// string (`"namespace:action"`), `data` the widget's optional `data`
     /// attribute. The server MUST treat all four as untrusted input.
@@ -277,6 +278,115 @@ pub enum ClientMessage {
     },
 }
 
+/// Typed value for SDUI state stores and patch payloads.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "v", rename_all = "snake_case")]
+pub enum UiValue {
+    Null,
+    Bool(bool),
+    I64(i64),
+    F64(f64),
+    String(String),
+    Array(Vec<UiValue>),
+    Map(BTreeMap<String, UiValue>),
+}
+
+impl Default for UiValue {
+    fn default() -> Self {
+        Self::Null
+    }
+}
+
+impl UiValue {
+    pub fn object() -> Self {
+        Self::Map(BTreeMap::new())
+    }
+
+    pub fn as_map(&self) -> Option<&BTreeMap<String, UiValue>> {
+        match self {
+            Self::Map(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn as_array(&self) -> Option<&[UiValue]> {
+        match self {
+            Self::Array(a) => Some(a.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn as_map_mut(&mut self) -> Option<&mut BTreeMap<String, UiValue>> {
+        match self {
+            Self::Map(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    pub fn as_array_mut(&mut self) -> Option<&mut Vec<UiValue>> {
+        match self {
+            Self::Array(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+impl From<bool> for UiValue {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+impl From<i64> for UiValue {
+    fn from(value: i64) -> Self {
+        Self::I64(value)
+    }
+}
+impl From<i32> for UiValue {
+    fn from(value: i32) -> Self {
+        Self::I64(value as i64)
+    }
+}
+impl From<u8> for UiValue {
+    fn from(value: u8) -> Self {
+        Self::I64(value as i64)
+    }
+}
+impl From<usize> for UiValue {
+    fn from(value: usize) -> Self {
+        Self::I64(value as i64)
+    }
+}
+impl From<f64> for UiValue {
+    fn from(value: f64) -> Self {
+        Self::F64(value)
+    }
+}
+impl From<String> for UiValue {
+    fn from(value: String) -> Self {
+        Self::String(value)
+    }
+}
+impl From<&str> for UiValue {
+    fn from(value: &str) -> Self {
+        Self::String(value.to_owned())
+    }
+}
+
+/// A state-store patch for a mounted SDUI screen.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum UiPatchOp {
+    /// Set/replace value at a dotted path (`slots.0.count`). Missing
+    /// intermediate objects are created by the client runtime.
+    Set { path: String, value: UiValue },
+    /// Remove value at a dotted path.
+    Remove { path: String },
+    /// Replace the whole screen state.
+    Replace { state: UiValue },
+}
+
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ServerMessage {
@@ -311,12 +421,18 @@ pub enum ServerMessage {
         y: f32,
         z: f32,
     },
-    /// Mount (or atomically replace) the named UI screen. `xml` is the SDUI
-    /// document (see client `ui::parse`). ReliableOrdered. If the client
-    /// fails to parse it, the previously mounted screen (if any) is kept.
-    UiShow {
+    /// Mount (or atomically replace) a named SDUI screen. `xml` is a
+    /// template evaluated by the client against `state`. ReliableOrdered.
+    UiMount {
         id: String,
         xml: String,
+        state: UiValue,
+    },
+    /// Apply incremental state patches to a mounted screen. Patches are
+    /// applied in order by the client. ReliableOrdered.
+    UiPatch {
+        id: String,
+        patches: Vec<UiPatchOp>,
     },
     /// Unmount the named UI screen. Unknown ids are ignored. ReliableOrdered.
     UiHide {
@@ -446,7 +562,7 @@ pub const HOTBAR_SIZE: usize = 9;
 
 // ---- SDUI limits, shared so server-side validation matches the client ----
 
-/// Max size of one `UiShow.xml` payload. Sized for the Lua creative tab
+/// Max size of one `UiMount.xml` payload. Sized for large UI templates
 /// (~1200 `block#` cells in rows); reliable-ordered, sent on open only.
 pub const UI_MAX_XML_BYTES: usize = 8 * 1024 * 1024;
 /// Max length of `ui_id` / `element_id`.
@@ -488,4 +604,41 @@ pub fn is_valid_mod_action_id(id: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'/'))
+}
+
+#[cfg(test)]
+mod ui_value_tests {
+    use super::{UiPatchOp, UiValue};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn ui_value_serde_roundtrip() {
+        let mut map = BTreeMap::new();
+        map.insert("name".to_string(), UiValue::from("stone"));
+        map.insert("count".to_string(), UiValue::from(64i32));
+        map.insert("ok".to_string(), UiValue::from(true));
+        let value = UiValue::Map(map);
+        let json = serde_json::to_string(&value).unwrap();
+        let back: UiValue = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, value);
+    }
+
+    #[test]
+    fn ui_patch_serde_roundtrip() {
+        let patches = vec![
+            UiPatchOp::Set {
+                path: "slots.0.count".to_string(),
+                value: UiValue::from(3i32),
+            },
+            UiPatchOp::Remove {
+                path: "held".to_string(),
+            },
+            UiPatchOp::Replace {
+                state: UiValue::object(),
+            },
+        ];
+        let json = serde_json::to_string(&patches).unwrap();
+        let back: Vec<UiPatchOp> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, patches);
+    }
 }
