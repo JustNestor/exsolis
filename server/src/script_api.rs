@@ -7,9 +7,7 @@
 use bevy_ecs::prelude::*;
 use bevy_log::{debug, info, warn};
 
-use exsolis_common::{
-    AIR_ID, BlockId, BlockPos, PlayerId, ServerMessage,
-};
+use exsolis_common::{AIR_ID, BlockId, BlockPos, PlayerId, ServerMessage};
 
 use crate::Player;
 use crate::chunks::ChunkWorld;
@@ -898,7 +896,6 @@ fn block_at(world: &ChunkWorld, pos: BlockPos) -> BlockId {
 const MOD_ACTION_MAX_DEPTH: usize = 8;
 const MOD_ACTION_MAX_NODES: usize = 256;
 
-
 /// The fixed set of `ServerMessage` kinds a mod is allowed to construct.
 /// Deliberately a small allow-list, not a generic "serialize whatever
 /// table the mod gives you" — mods are untrusted-ish content, and the
@@ -957,4 +954,3 @@ fn set_block_and_broadcast(
         }
     }
 }
-

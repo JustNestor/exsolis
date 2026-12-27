@@ -298,7 +298,6 @@ impl BevyWorld {
     }
 }
 
-
 // ── criterion groups ──────────────────────────────────────────────────
 
 fn bench_spike(c: &mut Criterion) {

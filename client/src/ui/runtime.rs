@@ -563,7 +563,11 @@ fn eval_node(
         // re-expanding large static/virtualized lists on unrelated patch updates.
         if !template_has_external_refs(node, var) {
             if let Some(prev) = vfor_cache.get(path) {
-                if prev.window.is_none() && prev.spec == *spec && prev.key_expr == key_expr && prev.list == list {
+                if prev.window.is_none()
+                    && prev.spec == *spec
+                    && prev.key_expr == key_expr
+                    && prev.list == list
+                {
                     let nodes = prev.nodes.clone();
                     next_cache.insert(
                         path.to_owned(),
@@ -629,7 +633,13 @@ fn eval_node(
     eval_one_no_for(node, ctx, path, vfor_cache, next_cache, window_hints, stats)
 }
 
-fn window_cache_key(total: usize, start: usize, end: usize, item_h: f32, overscan: usize) -> WindowCacheKey {
+fn window_cache_key(
+    total: usize,
+    start: usize,
+    end: usize,
+    item_h: f32,
+    overscan: usize,
+) -> WindowCacheKey {
     WindowCacheKey {
         total,
         start,
@@ -786,7 +796,6 @@ fn eval_windowed_vfor(
     ))
 }
 
-
 fn eval_one_no_for(
     node: &WidgetDef,
     ctx: &mut EvalCtx<'_>,
@@ -942,7 +951,6 @@ fn template_has_external_refs(node: &WidgetDef, loop_var: &str) -> bool {
     false
 }
 
-
 fn collect_expr_ref(expr: &str, locals: &[&str], out: &mut Vec<String>) {
     let expr = expr.trim();
     if expr.is_empty() {
@@ -1022,7 +1030,10 @@ fn path_is_ancestor_template(a: &str, b: &str) -> bool {
     b.strip_prefix(a).is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn lift_to_safe_eval_root(dep_index: &HashMap<String, TemplateDepNode>, path: &str) -> Option<String> {
+fn lift_to_safe_eval_root(
+    dep_index: &HashMap<String, TemplateDepNode>,
+    path: &str,
+) -> Option<String> {
     let mut cur = path.to_owned();
     loop {
         let info = dep_index.get(&cur)?;
@@ -1218,7 +1229,11 @@ fn runtime_key_belongs_to_template_path(runtime_key: &str, template_path: &str) 
         .is_some_and(|rest| rest.starts_with('['))
 }
 
-fn splice_eval_subtree(root: &mut WidgetDef, template_path: &str, replacement: Vec<WidgetDef>) -> bool {
+fn splice_eval_subtree(
+    root: &mut WidgetDef,
+    template_path: &str,
+    replacement: Vec<WidgetDef>,
+) -> bool {
     let Some((parent_path, child_idx_str)) = template_path.rsplit_once('/') else {
         // root replacement
         if template_path == "root" {
@@ -1253,7 +1268,9 @@ fn splice_eval_subtree(root: &mut WidgetDef, template_path: &str, replacement: V
     let mut start: Option<usize> = None;
     let mut end: usize = 0;
     for (i, child) in parent.children.iter().enumerate() {
-        let Some(rk) = child.runtime_key.as_deref() else { continue; };
+        let Some(rk) = child.runtime_key.as_deref() else {
+            continue;
+        };
         if runtime_key_belongs_to_template_path(rk, template_path) {
             if start.is_none() {
                 start = Some(i);
@@ -1466,7 +1483,12 @@ mod tests {
         let xml = r#"<div overflow="scroll" virtual="true" item-height="20" height="100" overscan="2"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div>"#;
         let parsed = parse_ui(xml).unwrap();
         let items: Vec<UiValue> = (0..200)
-            .map(|i| obj(&[("id", UiValue::from(format!("id{i}"))), ("name", UiValue::from(format!("N{i}")))]))
+            .map(|i| {
+                obj(&[
+                    ("id", UiValue::from(format!("id{i}"))),
+                    ("name", UiValue::from(format!("N{i}"))),
+                ])
+            })
             .collect();
         let state = obj(&[("items", UiValue::Array(items))]);
         let mut rt = ScreenRuntime::new(parsed.root, state);
@@ -1487,7 +1509,12 @@ mod tests {
         let xml = r#"<div id="list" overflow="scroll" virtual="true" item-height="20" height="100" overscan="1"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div>"#;
         let parsed = parse_ui(xml).unwrap();
         let items: Vec<UiValue> = (0..100)
-            .map(|i| obj(&[("id", UiValue::from(format!("id{i}"))), ("name", UiValue::from(format!("N{i}")))]))
+            .map(|i| {
+                obj(&[
+                    ("id", UiValue::from(format!("id{i}"))),
+                    ("name", UiValue::from(format!("N{i}"))),
+                ])
+            })
             .collect();
         let state = obj(&[("items", UiValue::Array(items))]);
         let mut rt = ScreenRuntime::new(parsed.root, state);
@@ -1503,7 +1530,10 @@ mod tests {
         // start_idx=5, viewport=5, overscan=1 => range 4..12
         assert_eq!(eval.children.len(), 8);
         assert_eq!(eval.children[0].runtime_key.as_deref(), Some("root/0[id4]"));
-        assert_eq!(eval.children[7].runtime_key.as_deref(), Some("root/0[id11]"));
+        assert_eq!(
+            eval.children[7].runtime_key.as_deref(),
+            Some("root/0[id11]")
+        );
         let meta = eval.virtual_window.as_ref().expect("virtual window meta");
         assert_eq!(meta.total_count, 100);
         assert_eq!(meta.window_start, 4);
@@ -1515,7 +1545,12 @@ mod tests {
         let xml = r#"<div overflow="scroll" virtual="true" item-height="20" height="100" overscan="2"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div>"#;
         let parsed = parse_ui(xml).unwrap();
         let items: Vec<UiValue> = (0..2000)
-            .map(|i| obj(&[("id", UiValue::from(format!("id{i}"))), ("name", UiValue::from(format!("N{i}")))]))
+            .map(|i| {
+                obj(&[
+                    ("id", UiValue::from(format!("id{i}"))),
+                    ("name", UiValue::from(format!("N{i}"))),
+                ])
+            })
             .collect();
         let state = obj(&[("items", UiValue::Array(items))]);
         let mut rt = ScreenRuntime::new(parsed.root, state);
@@ -1551,61 +1586,137 @@ mod tests {
         // Virtualized list depends on items only; selected is unrelated.
         let xml = r#"<div><label>{{selected}}</label><div virtual="true" item-height="20" overscan="1" overflow="scroll-y" height="40"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div></div>"#;
         let parsed = parse_ui(xml).unwrap();
-        let items = UiValue::Array((0..20).map(|i| obj(&[("id", UiValue::from(format!("id{i}"))), ("name", UiValue::from(format!("N{i}")))] )).collect());
-        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("selected", UiValue::from("none")), ("items", items.clone())]));
+        let items = UiValue::Array(
+            (0..20)
+                .map(|i| {
+                    obj(&[
+                        ("id", UiValue::from(format!("id{i}"))),
+                        ("name", UiValue::from(format!("N{i}"))),
+                    ])
+                })
+                .collect(),
+        );
+        let mut rt = ScreenRuntime::new(
+            parsed.root,
+            obj(&[
+                ("selected", UiValue::from("none")),
+                ("items", items.clone()),
+            ]),
+        );
         let eval1 = rt.evaluate().unwrap();
         assert_eq!(rt.last_eval_full, true);
         assert_eq!(rt.last_eval_stats.windowed_vfor_cache_misses, 1);
         assert_eq!(rt.last_eval_stats.windowed_vfor_cache_hits, 0);
-        let meta1 = eval1.children[1].virtual_window.clone().expect("virtual window meta");
+        let meta1 = eval1.children[1]
+            .virtual_window
+            .clone()
+            .expect("virtual window meta");
         assert!(meta1.total_count == 20);
 
         // Unrelated patch: selected changes, items unchanged.
-        let patches = vec![UiPatchOp::Set { path: "selected".into(), value: UiValue::from("id1") }];
-        for p in &patches { apply_patch(&mut rt.state, p); }
+        let patches = vec![UiPatchOp::Set {
+            path: "selected".into(),
+            value: UiValue::from("id1"),
+        }];
+        for p in &patches {
+            apply_patch(&mut rt.state, p);
+        }
         let (eval2, reason, full_eval) = rt.evaluate_patch(&patches).unwrap();
         assert_eq!(reason, "dirty_subtree");
         assert_eq!(full_eval, false);
         // The windowed v-for subtree was not in the dirty set, so it was not
         // re-evaluated at all (no rebuild, no miss). Cache entry was preserved.
-        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_misses, 0, "windowed v-for should not be rebuilt");
+        assert_eq!(
+            rt.last_eval_stats.windowed_vfor_cache_misses, 0,
+            "windowed v-for should not be rebuilt"
+        );
         assert_eq!(rt.last_eval_stats.windowed_vfor_cache_hits, 0);
-        assert_eq!(rt.last_eval_stats.windowed_vfor_nodes_materialized, 0, "no window nodes materialized on unrelated patch");
+        assert_eq!(
+            rt.last_eval_stats.windowed_vfor_nodes_materialized, 0,
+            "no window nodes materialized on unrelated patch"
+        );
         // Selected label updated.
         assert_eq!(eval2.children[0].text.as_deref(), Some("id1"));
         // Window unchanged.
-        let meta2 = eval2.children[1].virtual_window.clone().expect("virtual window meta");
+        let meta2 = eval2.children[1]
+            .virtual_window
+            .clone()
+            .expect("virtual window meta");
         assert_eq!(meta1.window_start, meta2.window_start);
         assert_eq!(meta1.window_end, meta2.window_end);
         assert_eq!(meta1.total_count, meta2.total_count);
         // V-for item nodes unchanged.
-        assert_eq!(eval1.children[1].children.len(), eval2.children[1].children.len());
-        assert_eq!(eval1.children[1].children[0].runtime_key, eval2.children[1].children[0].runtime_key);
+        assert_eq!(
+            eval1.children[1].children.len(),
+            eval2.children[1].children.len()
+        );
+        assert_eq!(
+            eval1.children[1].children[0].runtime_key,
+            eval2.children[1].children[0].runtime_key
+        );
     }
 
     #[test]
     fn patch_plan_skips_unrelated_windowed_vfor_dep() {
         let xml = r#"<div><label>{{selected}}</label><div virtual="true" item-height="20" overscan="1" overflow="scroll-y" height="40"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div></div>"#;
         let parsed = parse_ui(xml).unwrap();
-        let items = UiValue::Array(vec![obj(&[("id", UiValue::from("id0")), ("name", UiValue::from("N0"))])]);
-        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("selected", UiValue::from("none")), ("items", items)]));
-        let plan = rt.plan_patch_eval(&[UiPatchOp::Set { path: "selected".into(), value: UiValue::from("x") }]).expect("plan");
+        let items = UiValue::Array(vec![obj(&[
+            ("id", UiValue::from("id0")),
+            ("name", UiValue::from("N0")),
+        ])]);
+        let mut rt = ScreenRuntime::new(
+            parsed.root,
+            obj(&[("selected", UiValue::from("none")), ("items", items)]),
+        );
+        let plan = rt
+            .plan_patch_eval(&[UiPatchOp::Set {
+                path: "selected".into(),
+                value: UiValue::from("x"),
+            }])
+            .expect("plan");
         assert_eq!(plan.reason, "dirty_subtree");
         // Should not include the virtual container / v-for subtree (root/1 or root/1/0).
-        assert!(plan.dirty_template_paths.iter().all(|p| p != "root/1" && p != "root/1/0"), "dirty paths should not include windowed v-for: {:?}", plan.dirty_template_paths);
+        assert!(
+            plan.dirty_template_paths
+                .iter()
+                .all(|p| p != "root/1" && p != "root/1/0"),
+            "dirty paths should not include windowed v-for: {:?}",
+            plan.dirty_template_paths
+        );
         // Should include the selected label path.
-        assert!(plan.dirty_template_paths.iter().any(|p| p == "root/0"), "dirty paths should include selected label: {:?}", plan.dirty_template_paths);
+        assert!(
+            plan.dirty_template_paths.iter().any(|p| p == "root/0"),
+            "dirty paths should include selected label: {:?}",
+            plan.dirty_template_paths
+        );
     }
 
     #[test]
     fn patch_plan_marks_windowed_vfor_when_list_changes() {
         let xml = r#"<div><label>{{selected}}</label><div virtual="true" item-height="20" overscan="1" overflow="scroll-y" height="40"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div></div>"#;
         let parsed = parse_ui(xml).unwrap();
-        let items = UiValue::Array(vec![obj(&[("id", UiValue::from("id0")), ("name", UiValue::from("N0"))])]);
-        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("selected", UiValue::from("none")), ("items", items)]));
-        let plan = rt.plan_patch_eval(&[UiPatchOp::Set { path: "items".into(), value: UiValue::Array(vec![]) }]).expect("plan");
+        let items = UiValue::Array(vec![obj(&[
+            ("id", UiValue::from("id0")),
+            ("name", UiValue::from("N0")),
+        ])]);
+        let mut rt = ScreenRuntime::new(
+            parsed.root,
+            obj(&[("selected", UiValue::from("none")), ("items", items)]),
+        );
+        let plan = rt
+            .plan_patch_eval(&[UiPatchOp::Set {
+                path: "items".into(),
+                value: UiValue::Array(vec![]),
+            }])
+            .expect("plan");
         assert_eq!(plan.reason, "dirty_subtree");
-        assert!(plan.dirty_template_paths.iter().any(|p| p == "root/1/0" || p == "root/1"), "dirty paths should include v-for/list container: {:?}", plan.dirty_template_paths);
+        assert!(
+            plan.dirty_template_paths
+                .iter()
+                .any(|p| p == "root/1/0" || p == "root/1"),
+            "dirty paths should include v-for/list container: {:?}",
+            plan.dirty_template_paths
+        );
     }
 
     #[test]
@@ -1613,14 +1724,28 @@ mod tests {
         let xml = r#"<div><label>{{selected}}</label></div>"#;
         let parsed = parse_ui(xml).unwrap();
         let mut rt = ScreenRuntime::new(parsed.root, obj(&[("selected", UiValue::from("none"))]));
-        assert!(rt.plan_patch_eval(&[UiPatchOp::Replace { state: UiValue::Null }]).is_none());
+        assert!(
+            rt.plan_patch_eval(&[UiPatchOp::Replace {
+                state: UiValue::Null
+            }])
+            .is_none()
+        );
     }
 
     #[test]
     fn windowed_vfor_cache_hits_on_full_eval_when_window_unchanged() {
         let xml = r#"<div virtual="true" item-height="20" overscan="1" overflow="scroll-y" height="40"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div>"#;
         let parsed = parse_ui(xml).unwrap();
-        let items = UiValue::Array((0..20).map(|i| obj(&[("id", UiValue::from(format!("id{i}"))), ("name", UiValue::from(format!("N{i}")))] )).collect());
+        let items = UiValue::Array(
+            (0..20)
+                .map(|i| {
+                    obj(&[
+                        ("id", UiValue::from(format!("id{i}"))),
+                        ("name", UiValue::from(format!("N{i}"))),
+                    ])
+                })
+                .collect(),
+        );
         let mut rt = ScreenRuntime::new(parsed.root, obj(&[("items", items.clone())]));
         let _ = rt.evaluate().unwrap();
         assert_eq!(rt.last_eval_stats.windowed_vfor_cache_misses, 1);
@@ -1637,16 +1762,34 @@ mod tests {
         // so partial eval must fall back to full eval and produce correct tree.
         let xml = r#"<div><label v-if="show">Hello</label><label>{{other}}</label></div>"#;
         let parsed = parse_ui(xml).unwrap();
-        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("show", UiValue::Bool(false)), ("other", UiValue::from("x"))]));
+        let mut rt = ScreenRuntime::new(
+            parsed.root,
+            obj(&[
+                ("show", UiValue::Bool(false)),
+                ("other", UiValue::from("x")),
+            ]),
+        );
         let eval1 = rt.evaluate().unwrap();
         assert_eq!(eval1.children.len(), 1);
         assert_eq!(eval1.children[0].text.as_deref(), Some("x"));
 
-        let patches = vec![UiPatchOp::Set { path: "show".into(), value: UiValue::Bool(true) }];
-        for p in &patches { apply_patch(&mut rt.state, p); }
+        let patches = vec![UiPatchOp::Set {
+            path: "show".into(),
+            value: UiValue::Bool(true),
+        }];
+        for p in &patches {
+            apply_patch(&mut rt.state, p);
+        }
         let (eval2, reason, full_eval) = rt.evaluate_patch(&patches).unwrap();
-        assert_eq!(full_eval, true, "missing-range insertion must fall back to full eval");
-        assert!(reason == "full_splice_fallback" || reason == "full_fallback" || reason == "full_no_prev");
+        assert_eq!(
+            full_eval, true,
+            "missing-range insertion must fall back to full eval"
+        );
+        assert!(
+            reason == "full_splice_fallback"
+                || reason == "full_fallback"
+                || reason == "full_no_prev"
+        );
         assert_eq!(eval2.children.len(), 2);
         assert_eq!(eval2.children[0].text.as_deref(), Some("Hello"));
         assert_eq!(eval2.children[1].text.as_deref(), Some("x"));
@@ -1657,12 +1800,20 @@ mod tests {
         // Existing node becomes hidden: splice removes range safely.
         let xml = r#"<div><label v-if="show">Hello</label><label>{{other}}</label></div>"#;
         let parsed = parse_ui(xml).unwrap();
-        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("show", UiValue::Bool(true)), ("other", UiValue::from("x"))]));
+        let mut rt = ScreenRuntime::new(
+            parsed.root,
+            obj(&[("show", UiValue::Bool(true)), ("other", UiValue::from("x"))]),
+        );
         let eval1 = rt.evaluate().unwrap();
         assert_eq!(eval1.children.len(), 2);
 
-        let patches = vec![UiPatchOp::Set { path: "show".into(), value: UiValue::Bool(false) }];
-        for p in &patches { apply_patch(&mut rt.state, p); }
+        let patches = vec![UiPatchOp::Set {
+            path: "show".into(),
+            value: UiValue::Bool(false),
+        }];
+        for p in &patches {
+            apply_patch(&mut rt.state, p);
+        }
         let (eval2, reason, full_eval) = rt.evaluate_patch(&patches).unwrap();
         assert_eq!(full_eval, false);
         assert_eq!(reason, "dirty_subtree");

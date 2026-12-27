@@ -186,7 +186,11 @@ impl UiStateStore {
         let existing = self.screens.get(&player_id).and_then(|m| m.get(&id));
         let hidden_same_xml = existing.is_some_and(|s| !s.shown && s.xml == xml);
         let baseline = existing.and_then(|s| {
-            if !s.shown { s.hidden_baseline.as_ref() } else { None }
+            if !s.shown {
+                s.hidden_baseline.as_ref()
+            } else {
+                None
+            }
         });
         let show_dedup = hidden_same_xml && baseline.is_some_and(|(b, _)| b == &state);
         let show_then_patch = hidden_same_xml && baseline.is_some_and(|(b, _)| b != &state);
@@ -199,44 +203,96 @@ impl UiStateStore {
         );
         if show_dedup {
             let version = baseline.map(|(_, v)| *v).unwrap_or(1);
-            if let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(&id)) {
+            if let Some(screen) = self
+                .screens
+                .get_mut(&player_id)
+                .and_then(|m| m.get_mut(&id))
+            {
                 screen.state = state;
                 screen.version = version;
                 screen.shown = true;
                 screen.hidden_baseline = None;
             }
-            outgoing.write(OutgoingPacket::to(player_id, ServerMessage::UiShow { id, version }));
+            outgoing.write(OutgoingPacket::to(
+                player_id,
+                ServerMessage::UiShow { id, version },
+            ));
             return;
         }
         if show_then_patch {
             let (patches, baseline_version) = baseline
                 .map(|(b, v)| (diff_ui_values(b, &state), *v))
                 .unwrap_or_else(|| (Vec::new(), 0));
-            let new_version = self.screens.get(&player_id).and_then(|m| m.get(&id)).map(|s| s.version.saturating_add(1)).unwrap_or(1);
-            if let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(&id)) {
+            let new_version = self
+                .screens
+                .get(&player_id)
+                .and_then(|m| m.get(&id))
+                .map(|s| s.version.saturating_add(1))
+                .unwrap_or(1);
+            if let Some(screen) = self
+                .screens
+                .get_mut(&player_id)
+                .and_then(|m| m.get_mut(&id))
+            {
                 screen.state = state;
                 screen.version = new_version;
                 screen.shown = true;
                 screen.hidden_baseline = None;
             }
-            outgoing.write(OutgoingPacket::to(player_id, ServerMessage::UiShow { id: id.clone(), version: baseline_version }));
+            outgoing.write(OutgoingPacket::to(
+                player_id,
+                ServerMessage::UiShow {
+                    id: id.clone(),
+                    version: baseline_version,
+                },
+            ));
             if !patches.is_empty() {
-                outgoing.write(OutgoingPacket::to(player_id, ServerMessage::UiPatch { id, patches, version: new_version }));
+                outgoing.write(OutgoingPacket::to(
+                    player_id,
+                    ServerMessage::UiPatch {
+                        id,
+                        patches,
+                        version: new_version,
+                    },
+                ));
             }
             return;
         }
-        let new_version = self.screens.get(&player_id).and_then(|m| m.get(&id)).map(|s| s.version.saturating_add(1)).unwrap_or(1);
+        let new_version = self
+            .screens
+            .get(&player_id)
+            .and_then(|m| m.get(&id))
+            .map(|s| s.version.saturating_add(1))
+            .unwrap_or(1);
         outgoing.write(OutgoingPacket::to(
             player_id,
-            ServerMessage::UiMount { id: id.clone(), xml: xml.clone(), state: state.clone(), version: new_version },
+            ServerMessage::UiMount {
+                id: id.clone(),
+                xml: xml.clone(),
+                state: state.clone(),
+                version: new_version,
+            },
         ));
         let screens = self.screens.entry(player_id).or_default();
         if !screens.contains_key(&id) && screens.len() >= MAX_RETAINED_SCREENS_PER_PLAYER {
-            if let Some(oldest_hidden) = screens.iter().find(|(_, s)| !s.shown).map(|(k, _)| k.clone()) {
+            if let Some(oldest_hidden) = screens
+                .iter()
+                .find(|(_, s)| !s.shown)
+                .map(|(k, _)| k.clone())
+            {
                 screens.remove(&oldest_hidden);
             }
         }
-        screens.insert(id, ScreenState { xml, state, version: new_version, shown: true, hidden_baseline: None });
+        screens.insert(
+            id,
+            ScreenState {
+                xml,
+                state,
+                version: new_version,
+                shown: true,
+                hidden_baseline: None,
+            },
+        );
     }
 
     /// Resend the full `UiMount` for a retained screen (answer to a client
@@ -248,11 +304,7 @@ impl UiStateStore {
         player_id: PlayerId,
         id: &str,
     ) -> bool {
-        let Some(screen) = self
-            .screens
-            .get_mut(&player_id)
-            .and_then(|m| m.get_mut(id))
-        else {
+        let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(id)) else {
             return false;
         };
         let xml = screen.xml.clone();
@@ -484,11 +536,7 @@ impl UiStateStore {
     ) {
         // Retain the entry (marked hidden) so a later identical mount can
         // dedup to `UiShow`; `clear_player`/the retained cap bound growth.
-        if let Some(screen) = self
-            .screens
-            .get_mut(&player_id)
-            .and_then(|m| m.get_mut(id))
-        {
+        if let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(id)) {
             if screen.shown || screen.hidden_baseline.is_none() {
                 // Capture the client-cache baseline at hide time (state + version).
                 screen.hidden_baseline = Some((screen.state.clone(), screen.version));
@@ -974,9 +1022,15 @@ mod tests {
         };
 
         step(&mut app, 1);
-        assert_eq!(drain(&mut app), vec![("mount".to_owned(), Some("inv".to_owned()))]);
+        assert_eq!(
+            drain(&mut app),
+            vec![("mount".to_owned(), Some("inv".to_owned()))]
+        );
         step(&mut app, 2);
-        assert_eq!(drain(&mut app), vec![("hide".to_owned(), Some("inv".to_owned()))]);
+        assert_eq!(
+            drain(&mut app),
+            vec![("hide".to_owned(), Some("inv".to_owned()))]
+        );
 
         step(&mut app, 3);
         assert_eq!(
@@ -988,14 +1042,26 @@ mod tests {
         );
 
         step(&mut app, 4);
-        assert_eq!(drain(&mut app), vec![("hide".to_owned(), Some("inv".to_owned()))]);
+        assert_eq!(
+            drain(&mut app),
+            vec![("hide".to_owned(), Some("inv".to_owned()))]
+        );
         step(&mut app, 5);
-        assert_eq!(drain(&mut app), vec![("show".to_owned(), Some("inv".to_owned()))]);
+        assert_eq!(
+            drain(&mut app),
+            vec![("show".to_owned(), Some("inv".to_owned()))]
+        );
 
         step(&mut app, 6);
-        assert_eq!(drain(&mut app), vec![("hide".to_owned(), Some("inv".to_owned()))]);
+        assert_eq!(
+            drain(&mut app),
+            vec![("hide".to_owned(), Some("inv".to_owned()))]
+        );
         step(&mut app, 7);
-        assert_eq!(drain(&mut app), vec![("patch:set".to_owned(), Some("inv".to_owned()))]);
+        assert_eq!(
+            drain(&mut app),
+            vec![("patch:set".to_owned(), Some("inv".to_owned()))]
+        );
         // Hidden mutation advanced server state but baseline stayed at hide-time
         // snapshot; reopen diffs baseline -> requested state (no full mount).
         step(&mut app, 8);
@@ -1008,9 +1074,15 @@ mod tests {
         );
 
         step(&mut app, 9);
-        assert_eq!(drain(&mut app), vec![("hide".to_owned(), Some("inv".to_owned()))]);
+        assert_eq!(
+            drain(&mut app),
+            vec![("hide".to_owned(), Some("inv".to_owned()))]
+        );
         step(&mut app, 10);
-        assert_eq!(drain(&mut app), vec![("mount".to_owned(), Some("inv".to_owned()))]);
+        assert_eq!(
+            drain(&mut app),
+            vec![("mount".to_owned(), Some("inv".to_owned()))]
+        );
     }
 
     #[derive(Resource, Default)]

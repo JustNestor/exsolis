@@ -18,7 +18,8 @@ use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
 use exsolis_common::{AssetHash, ClientMessage, ServerMessage};
-use fastpack::{Conflict, MergeOptions, OpenOptions, Pak, PakBuilder};
+use fastpack::{OpenOptions, Pak};
+use xxhash_rust::xxh3::xxh3_64;
 
 use crate::net::{self, IncomingPacket, OutgoingPacket};
 
@@ -94,6 +95,8 @@ enum WorkerEvent {
 pub struct AssetCachePaths {
     pub pak: PathBuf,
     pub extracted: PathBuf,
+    pub blobs: PathBuf,
+    pub manifest: PathBuf,
 }
 
 impl Default for AssetCachePaths {
@@ -104,6 +107,8 @@ impl Default for AssetCachePaths {
         Self {
             pak: root.join("assets.pak"),
             extracted: root.join("assets"),
+            blobs: root.join("blobs"),
+            manifest: root.join("cache-manifest.json"),
         }
     }
 }
@@ -747,77 +752,77 @@ fn prepare_cache(
     paths: &AssetCachePaths,
     manifest: &[AssetHash],
 ) -> Result<Vec<AssetHash>, String> {
-    if let Some(parent) = paths.pak.parent() {
+    if let Some(parent) = paths.blobs.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let current = match read_cache_manifest(&paths.pak) {
-        Ok(current) => current,
-        Err(_) => {
-            // Keep client assets independent from any local/server source
-            // directory. The server manifest will request every required
-            // asset that is absent from this empty cache.
-            let builder = PakBuilder::new();
-            let initial = temp_path(&paths.pak, "initial");
-            builder.build(&initial).map_err(|e| e.to_string())?;
-            replace_file(&initial, &paths.pak)?;
-            read_cache_manifest(&paths.pak)?
-        }
-    };
+    fs::create_dir_all(&paths.blobs).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&paths.extracted).map_err(|e| e.to_string())?;
+
+    migrate_legacy_pak(paths)?;
+    let current = read_blob_manifest(&paths.manifest).unwrap_or_default();
     let missing: Vec<_> = manifest
         .iter()
-        .filter(|asset| current.get(&asset.path) != Some(&asset.checksum))
+        .filter(|asset| {
+            current.get(&asset.path) != Some(&asset.checksum)
+                || !blob_is_valid(paths, asset.checksum)
+        })
         .cloned()
         .collect();
-    reconcile_extracted(&paths.pak, &paths.extracted, manifest)?;
+    reconcile_extracted(paths, manifest)?;
     Ok(missing)
 }
 
+fn blob_is_valid(paths: &AssetCachePaths, checksum: u64) -> bool {
+    fs::read(blob_path(paths, checksum))
+        .map(|bytes| xxh3_64(&bytes) == checksum)
+        .unwrap_or(false)
+}
+
 /// Keep the extracted view aligned with the authoritative manifest. A valid
-/// pak can outlive a partially deleted extraction, so restore matching files
-/// from it before asking the server for anything. Historical pak entries are
-/// deliberately ignored and stale extracted files are removed.
-fn reconcile_extracted(
-    pak_path: &Path,
-    output: &Path,
-    manifest: &[AssetHash],
-) -> Result<(), String> {
-    let pak = Pak::open_with(
-        pak_path,
-        OpenOptions {
-            verify_reads: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    pak.verify(1).map_err(|e| e.to_string())?;
+/// blob can outlive a partially deleted extraction, so restore matching files
+/// before asking the server for anything. Historical entries are deliberately
+/// ignored and stale extracted files are removed.
+fn reconcile_extracted(paths: &AssetCachePaths, manifest: &[AssetHash]) -> Result<(), String> {
     let required: HashMap<_, _> = manifest
         .iter()
-        .map(|asset| (asset.path.as_str(), asset.checksum))
+        .filter_map(|asset| {
+            fastpack::normalize_path(&asset.path)
+                .ok()
+                .map(|normalized| (normalized, asset.checksum))
+        })
         .collect();
-    fs::create_dir_all(output).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&paths.extracted).map_err(|e| e.to_string())?;
 
-    for entry in pak.iter() {
-        if required.get(entry.path).copied() != Some(entry.checksum) {
+    for asset in manifest {
+        let blob = blob_path(paths, asset.checksum);
+        let relative = fastpack::normalize_path(&asset.path).map_err(|e| e.to_string())?;
+        let destination = paths.extracted.join(relative);
+        let Ok(bytes) = fs::read(&blob) else {
+            let _ = fs::remove_file(destination);
+            continue;
+        };
+        if xxh3_64(&bytes) != asset.checksum {
+            let _ = fs::remove_file(destination);
             continue;
         }
-        let relative = fastpack::normalize_path(entry.path).map_err(|e| e.to_string())?;
-        let destination = output.join(relative);
-        if !destination.is_file() {
+        let destination_matches = fs::read(&destination)
+            .map(|existing| xxh3_64(&existing) == asset.checksum)
+            .unwrap_or(false);
+        if !destination_matches {
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let data = pak.get(entry.path).map_err(|e| e.to_string())?;
-            fs::write(destination, data.as_ref()).map_err(|e| e.to_string())?;
+            write_atomic(&destination, &bytes)?;
         }
     }
 
-    prune_extracted(output, output, &required)
+    prune_extracted(&paths.extracted, &paths.extracted, &required)
 }
 
 fn prune_extracted(
     root: &Path,
     directory: &Path,
-    required: &HashMap<&str, u64>,
+    required: &HashMap<String, u64>,
 ) -> Result<(), String> {
     for item in fs::read_dir(directory).map_err(|e| e.to_string())? {
         let item = item.map_err(|e| e.to_string())?;
@@ -846,12 +851,32 @@ fn prune_extracted(
     Ok(())
 }
 
-fn read_cache_manifest(path: &Path) -> Result<HashMap<String, u64>, String> {
+fn read_blob_manifest(path: &Path) -> Result<HashMap<String, u64>, String> {
     if !path.exists() {
         return Err("asset cache does not exist".into());
     }
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+fn write_blob_manifest(path: &Path, manifest: &HashMap<String, u64>) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec(manifest).map_err(|e| e.to_string())?;
+    write_atomic(path, &bytes)
+}
+
+fn blob_path(paths: &AssetCachePaths, checksum: u64) -> PathBuf {
+    paths.blobs.join(format!("{checksum:016x}.blob"))
+}
+
+fn migrate_legacy_pak(paths: &AssetCachePaths) -> Result<(), String> {
+    if !paths.pak.exists() {
+        return Ok(());
+    }
     let pak = Pak::open_with(
-        path,
+        &paths.pak,
         OpenOptions {
             verify_reads: true,
             ..Default::default()
@@ -859,10 +884,20 @@ fn read_cache_manifest(path: &Path) -> Result<HashMap<String, u64>, String> {
     )
     .map_err(|e| e.to_string())?;
     pak.verify(1).map_err(|e| e.to_string())?;
-    Ok(pak
-        .iter()
-        .map(|entry| (entry.path.to_owned(), entry.checksum))
-        .collect())
+    let mut migrated = read_blob_manifest(&paths.manifest).unwrap_or_default();
+    for entry in pak.iter() {
+        if migrated.get(entry.path) == Some(&entry.checksum) && blob_is_valid(paths, entry.checksum)
+        {
+            continue;
+        }
+        let data = pak.get(entry.path).map_err(|e| e.to_string())?;
+        let blob = blob_path(paths, entry.checksum);
+        write_atomic(&blob, data.as_ref())?;
+        migrated.insert(entry.path.to_owned(), entry.checksum);
+    }
+    write_blob_manifest(&paths.manifest, &migrated)?;
+    let _ = fs::remove_file(&paths.pak);
+    Ok(())
 }
 
 fn fetch_merge_extract(
@@ -936,78 +971,93 @@ fn fetch_merge_extract_once(
                 return Err(format!("checksum mismatch for {}", item.path));
             }
         }
-        if let Some(parent) = paths.pak.parent() {
-            fs::copy(&delta_path, parent.join("last_delta.pak")).map_err(|e| e.to_string())?;
-        }
-        // Write only this delta to the extracted overlay. This preserves the
-        // previous pak's unchanged files without resurrecting deleted files.
-        extract_pak(&delta_path, &paths.extracted)?;
-        let merged_path = temp_path(&paths.pak, "merged");
-        {
-            let current = Pak::open_with(
-                &paths.pak,
-                OpenOptions {
-                    verify_reads: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-            fastpack::merge(
-                &[&current, &delta],
-                &merged_path,
-                &MergeOptions {
-                    on_conflict: Conflict::LastWins,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        let mut manifest = read_blob_manifest(&paths.manifest).unwrap_or_default();
+        for item in expected {
+            let data = delta.get(&item.path).map_err(|e| e.to_string())?;
+            if xxh3_64(data.as_ref()) != item.checksum {
+                return Err(format!("checksum mismatch for {}", item.path));
+            }
+            let blob = blob_path(paths, item.checksum);
+            write_atomic(&blob, data.as_ref())?;
+            manifest.insert(item.path.clone(), item.checksum);
+
+            let relative = fastpack::normalize_path(&item.path).map_err(|e| e.to_string())?;
+            let destination = paths.extracted.join(relative);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            write_atomic(&destination, data.as_ref())?;
         }
         drop(delta);
-        replace_file(&merged_path, &paths.pak)?;
+        write_blob_manifest(&paths.manifest, &manifest)?;
         Ok(())
     })();
     let _ = fs::remove_file(delta_path);
     result
 }
 
-fn replace_file(source: &Path, destination: &Path) -> Result<(), String> {
-    if !destination.exists() {
-        return fs::rename(source, destination).map_err(|e| e.to_string());
+fn write_atomic(destination: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let backup = temp_path(destination, "backup");
-    fs::rename(destination, &backup).map_err(|e| e.to_string())?;
-    match fs::rename(source, destination) {
-        Ok(()) => {
-            let _ = fs::remove_file(backup);
-            Ok(())
+    let temp = temp_path(destination, "write");
+    if let Err(error) = fs::write(&temp, data) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.to_string());
+    }
+    let file = match fs::File::open(&temp) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            return Err(error.to_string());
         }
-        Err(e) => {
-            let _ = fs::rename(&backup, destination);
-            Err(e.to_string())
+    };
+    if let Err(error) = file.sync_all() {
+        let _ = fs::remove_file(&temp);
+        return Err(error.to_string());
+    }
+    #[cfg(not(windows))]
+    {
+        return match fs::rename(&temp, destination) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                Err(error.to_string())
+            }
+        };
+    }
+    #[cfg(windows)]
+    {
+        if !destination.exists() {
+            return match fs::rename(&temp, destination) {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    let _ = fs::remove_file(&temp);
+                    Err(error.to_string())
+                }
+            };
         }
     }
-}
-
-fn extract_pak(pak_path: &Path, output: &Path) -> Result<(), String> {
-    let pak = Pak::open_with(
-        pak_path,
-        OpenOptions {
-            verify_reads: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    pak.verify(1).map_err(|e| e.to_string())?;
-    for entry in pak.iter() {
-        let normalized = fastpack::normalize_path(entry.path).map_err(|e| e.to_string())?;
-        let destination = output.join(normalized);
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let backup = temp_path(destination, "backup");
+        let _ = fs::remove_file(&backup);
+        if let Err(error) = fs::rename(destination, &backup) {
+            let _ = fs::remove_file(&temp);
+            return Err(error.to_string());
         }
-        let data = pak.get(entry.path).map_err(|e| e.to_string())?;
-        fs::write(destination, data.as_ref()).map_err(|e| e.to_string())?;
+        match fs::rename(&temp, destination) {
+            Ok(()) => {
+                let _ = fs::remove_file(backup);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = fs::rename(&backup, destination);
+                let _ = fs::remove_file(&temp);
+                Err(error.to_string())
+            }
+        }
     }
-    Ok(())
 }
 
 fn temp_path(base: &Path, suffix: &str) -> PathBuf {
@@ -1026,4 +1076,80 @@ pub fn decode_png(bytes: &[u8]) -> Result<LoadedAsset, String> {
         .map_err(|e| e.to_string())?
         .into_rgba8();
     Ok(Arc::new(image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_paths(name: &str) -> AssetCachePaths {
+        let root =
+            std::env::temp_dir().join(format!("exsolis-asset-cache-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        AssetCachePaths {
+            pak: root.join("assets.pak"),
+            extracted: root.join("assets"),
+            blobs: root.join("blobs"),
+            manifest: root.join("cache-manifest.json"),
+        }
+    }
+
+    #[test]
+    fn blob_cache_reuses_and_prunes_extracted_assets() {
+        let paths = temp_paths("reuse");
+        let asset = AssetHash {
+            path: "textures/test.png".to_owned(),
+            checksum: xxh3_64(b"test"),
+        };
+        fs::create_dir_all(&paths.blobs).unwrap();
+        fs::write(blob_path(&paths, asset.checksum), b"test").unwrap();
+        write_blob_manifest(
+            &paths.manifest,
+            &HashMap::from([(asset.path.clone(), asset.checksum)]),
+        )
+        .unwrap();
+
+        let missing = prepare_cache(&paths, std::slice::from_ref(&asset)).unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(
+            fs::read(paths.extracted.join("textures/test.png")).unwrap(),
+            b"test"
+        );
+
+        fs::write(paths.extracted.join("stale.txt"), b"stale").unwrap();
+        reconcile_extracted(&paths, std::slice::from_ref(&asset)).unwrap();
+        assert!(!paths.extracted.join("stale.txt").exists());
+
+        fs::write(blob_path(&paths, asset.checksum), b"corrupt").unwrap();
+        let missing = prepare_cache(&paths, std::slice::from_ref(&asset)).unwrap();
+        assert_eq!(missing, vec![asset.clone()]);
+        assert!(!paths.extracted.join("textures/test.png").exists());
+        let _ = fs::remove_dir_all(paths.blobs.parent().unwrap());
+    }
+
+    #[test]
+    fn blob_cache_reports_missing_asset() {
+        let paths = temp_paths("missing");
+        let asset = AssetHash {
+            path: "models/test.glb".to_owned(),
+            checksum: xxh3_64(b"glb"),
+        };
+        let missing = prepare_cache(&paths, std::slice::from_ref(&asset)).unwrap();
+        assert_eq!(missing, vec![asset]);
+        let _ = fs::remove_dir_all(paths.blobs.parent().unwrap());
+    }
+
+    #[test]
+    fn reconcile_keeps_normalized_extracted_path() {
+        let paths = temp_paths("normalized");
+        let asset = AssetHash {
+            path: r"textures\test.png".to_owned(),
+            checksum: xxh3_64(b"test"),
+        };
+        fs::create_dir_all(&paths.blobs).unwrap();
+        fs::write(blob_path(&paths, asset.checksum), b"test").unwrap();
+        reconcile_extracted(&paths, std::slice::from_ref(&asset)).unwrap();
+        assert!(paths.extracted.join("textures/test.png").is_file());
+        let _ = fs::remove_dir_all(paths.blobs.parent().unwrap());
+    }
 }

@@ -80,6 +80,7 @@ mimalloc = "0.1.52"
 bevy_picking ="0.19"
 naga = {version="30.0.1", features = ["spv-out", "wgsl-in"]}
 zrip = "0.8.11"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 fastpack = { package = "fastpak", path = "./crates/fastpak" }
 tesjit-dwarf = { path = "./crates/tesjit-dwarf" }
 tesjit = { path = "./crates/tesjit" }

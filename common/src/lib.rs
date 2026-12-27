@@ -738,17 +738,25 @@ mod ui_value_tests {
                     ServerMessage::UiMount {
                         id: a,
                         xml: b,
-                        state: c, .. },
+                        state: c,
+                        ..
+                    },
                     ServerMessage::UiMount {
                         id: d,
                         xml: e,
-                        state: f, .. },
+                        state: f,
+                        ..
+                    },
                 ) => {
                     assert_eq!((a, b, c), (d, e, f));
                 }
                 (
-                    ServerMessage::UiPatch { id: a, patches: b, .. },
-                    ServerMessage::UiPatch { id: c, patches: d, .. },
+                    ServerMessage::UiPatch {
+                        id: a, patches: b, ..
+                    },
+                    ServerMessage::UiPatch {
+                        id: c, patches: d, ..
+                    },
                 ) => {
                     assert_eq!((a, b), (c, d));
                 }

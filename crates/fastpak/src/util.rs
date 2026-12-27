@@ -81,9 +81,34 @@ pub(crate) fn atomic_write<T>(path: &Path, f: impl FnOnce(File) -> Result<(File,
 
     match res {
         Ok(t) => {
+            #[cfg(not(windows))]
             if let Err(e) = fs::rename(&tmp, path) {
                 let _ = fs::remove_file(&tmp);
                 return Err(Error::Io(e));
+            }
+            #[cfg(windows)]
+            {
+                if path.exists() {
+                    let mut backup = path.as_os_str().to_owned();
+                    backup.push(".backup");
+                    let backup = PathBuf::from(backup);
+                    let _ = fs::remove_file(&backup);
+                    if fs::rename(path, &backup).is_err() {
+                        let _ = fs::remove_file(&tmp);
+                        return Err(Error::Io(std::io::Error::other(
+                            "could not reserve existing pak path",
+                        )));
+                    }
+                    if let Err(e) = fs::rename(&tmp, path) {
+                        let _ = fs::rename(&backup, path);
+                        let _ = fs::remove_file(&tmp);
+                        return Err(Error::Io(e));
+                    }
+                    let _ = fs::remove_file(&backup);
+                } else if let Err(e) = fs::rename(&tmp, path) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(Error::Io(e));
+                }
             }
             Ok(t)
         }

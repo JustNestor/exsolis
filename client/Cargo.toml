@@ -11,6 +11,7 @@ path = "src/main.rs"
 exsolis_common.workspace = true
 exsolis_server.workspace = true
 fastpack.workspace = true
+xxhash-rust.workspace = true
 reqwest.workspace = true
 
 bevy_app.workspace = true

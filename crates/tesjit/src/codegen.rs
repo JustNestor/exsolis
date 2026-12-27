@@ -1339,12 +1339,7 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
             let n = STR_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let id = self
                 .module
-                .declare_data(
-                    &format!("__tesjit_str_{n}"),
-                    Linkage::Local,
-                    false,
-                    false,
-                )
+                .declare_data(&format!("__tesjit_str_{n}"), Linkage::Local, false, false)
                 .expect("declare_data");
             self.module.define_data(id, &desc).expect("define_data");
             self.rodata.insert(text.to_owned(), id);

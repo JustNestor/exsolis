@@ -165,19 +165,21 @@ fn main() {
             // AssetPlugin::default(),
             // ImagePlugin::default(),
             // bevy_ui::UiPlugin,
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    present_mode: bevy_window::PresentMode::Mailbox,
-                    title: "Exsolis".to_string(),
-                    resolution: WindowResolution::new(1920, 1080).with_scale_factor_override(1.0),
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        present_mode: bevy_window::PresentMode::Mailbox,
+                        title: "Exsolis".to_string(),
+                        resolution: WindowResolution::new(1920, 1080)
+                            .with_scale_factor_override(1.0),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .set(LogPlugin {
+                    custom_layer: log_file_layer,
                     ..Default::default()
                 }),
-                ..Default::default()
-            })
-            .set(LogPlugin {
-                custom_layer: log_file_layer,
-                ..Default::default()
-            }),
         ))
         // .add_plugins(bevy_winit::WinitPlugin::default())
         .add_plugins((RenetClientPlugin, NetcodeClientPlugin))

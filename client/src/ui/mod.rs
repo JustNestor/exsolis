@@ -618,7 +618,10 @@ fn collect_entities_by_key(
     }
 }
 
-fn find_def_by_runtime_key<'a>(node: &'a parse::WidgetDef, key: &str) -> Option<&'a parse::WidgetDef> {
+fn find_def_by_runtime_key<'a>(
+    node: &'a parse::WidgetDef,
+    key: &str,
+) -> Option<&'a parse::WidgetDef> {
     if node.runtime_key.as_deref() == Some(key) {
         return Some(node);
     }
@@ -976,21 +979,21 @@ fn realize_node(
                             .iter()
                             .filter(|child| child.kind != parse::WidgetKind::Cursor)
                             .collect();
-                        let (total, window_start, window_end) = if let Some(meta) = &def.virtual_window {
-                            (meta.total_count, meta.window_start, meta.window_end)
-                        } else {
-                            // Fallback: treat defs as full list.
-                            let t = new_window_defs.len();
-                            (t, 0, t)
-                        };
+                        let (total, window_start, window_end) =
+                            if let Some(meta) = &def.virtual_window {
+                                (meta.total_count, meta.window_start, meta.window_end)
+                            } else {
+                                // Fallback: treat defs as full list.
+                                let t = new_window_defs.len();
+                                (t, 0, t)
+                            };
                         let old_meta = old_def.virtual_window.as_ref();
-                        let content_unchanged = old_meta
-                            .is_some_and(|m| {
-                                m.total_count == total
-                                    && m.window_start == window_start
-                                    && m.window_end == window_end
-                            })
-                            && old_window_defs.len() == new_window_defs.len()
+                        let content_unchanged = old_meta.is_some_and(|m| {
+                            m.total_count == total
+                                && m.window_start == window_start
+                                && m.window_end == window_end
+                        }) && old_window_defs.len()
+                            == new_window_defs.len()
                             && old_window_defs
                                 .iter()
                                 .zip(new_window_defs.iter())
@@ -1173,7 +1176,12 @@ fn handle_ui_packets(
     } = visual;
     for IncomingPacket(msg) in incoming.read() {
         match msg {
-            ServerMessage::UiMount { id, xml, state, version } => {
+            ServerMessage::UiMount {
+                id,
+                xml,
+                state,
+                version,
+            } => {
                 let version = *version;
                 let _span = tracing::info_span!("ui.packet.mount", screen = %id).entered();
                 let total_started = Instant::now();
@@ -1356,13 +1364,25 @@ fn handle_ui_packets(
                                 "ui `{id}`: cache restore could not locate content root, remounting fresh"
                             );
                             commands.entity(wrapper).despawn();
-                            ui.mount_fresh_with_state(&mut commands, id, xml, cached.runtime.state, version);
+                            ui.mount_fresh_with_state(
+                                &mut commands,
+                                id,
+                                xml,
+                                cached.runtime.state,
+                                version,
+                            );
                             continue;
                         }
 
                         // No previous eval root; safest is fresh mount.
                         commands.entity(wrapper).despawn();
-                        ui.mount_fresh_with_state(&mut commands, id, xml, cached.runtime.state, version);
+                        ui.mount_fresh_with_state(
+                            &mut commands,
+                            id,
+                            xml,
+                            cached.runtime.state,
+                            version,
+                        );
                         continue;
                     }
                 }
@@ -1373,7 +1393,11 @@ fn handle_ui_packets(
                 }
                 ui.mount_fresh_with_state(&mut commands, id, &xml, state.clone(), version);
             }
-            ServerMessage::UiPatch { id, patches, version } => {
+            ServerMessage::UiPatch {
+                id,
+                patches,
+                version,
+            } => {
                 let version = *version;
                 let _span = tracing::debug_span!("ui.packet.patch", screen = %id).entered();
                 let started = Instant::now();
@@ -1387,7 +1411,9 @@ fn handle_ui_packets(
                     ui.runtimes.insert(id.clone(), rt);
                     continue;
                 }
-                if version != 0 { rt.version = version; }
+                if version != 0 {
+                    rt.version = version;
+                }
                 let old_eval = match rt.eval_root.clone() {
                     Some(e) => e,
                     None => {
@@ -1402,7 +1428,8 @@ fn handle_ui_packets(
                 }
                 let apply_ms = apply_started.elapsed().as_secs_f64() * 1000.0;
                 let eval_started = Instant::now();
-                let (new_eval, eval_reason, full_eval) = match rt.evaluate_patch(patches.as_slice()) {
+                let (new_eval, eval_reason, full_eval) = match rt.evaluate_patch(patches.as_slice())
+                {
                     Ok(r) => r,
                     Err(e) => {
                         warn!("ui `{id}` patch eval failed: {e}; hiding");
@@ -1468,14 +1495,20 @@ fn handle_ui_packets(
                     let mut parent_paths: Vec<String> = Vec::new();
                     let mut can_partial = true;
                     for dp in &rt.last_dirty_template_paths {
-                        let Some(pp) = parent_template_path(dp) else { can_partial = false; break; };
+                        let Some(pp) = parent_template_path(dp) else {
+                            can_partial = false;
+                            break;
+                        };
                         if !parent_paths.iter().any(|p| p == pp) {
                             parent_paths.push(pp.to_owned());
                         }
                     }
                     // If parent is content root, the normal full path is fine and simple.
                     let content_key_probe = old_eval.runtime_key.clone().unwrap_or_default();
-                    if parent_paths.iter().any(|p| p == &content_key_probe || p == "root") {
+                    if parent_paths
+                        .iter()
+                        .any(|p| p == &content_key_probe || p == "root")
+                    {
                         can_partial = false;
                     }
                     struct PartialParent<'a> {
@@ -1486,13 +1519,28 @@ fn handle_ui_packets(
                     let mut partial_parents: Vec<PartialParent<'_>> = Vec::new();
                     if can_partial {
                         for pp in &parent_paths {
-                            let Some(parent_entity) = existing.get(pp).copied() else { can_partial = false; break; };
-                            if parent_entity == wrapper { can_partial = false; break; }
-                            let Some(new_def) = find_def_by_runtime_key(&new_eval, pp) else { can_partial = false; break; };
-                            let Some(old_def) = find_def_by_runtime_key(&old_eval, pp) else { can_partial = false; break; };
+                            let Some(parent_entity) = existing.get(pp).copied() else {
+                                can_partial = false;
+                                break;
+                            };
+                            if parent_entity == wrapper {
+                                can_partial = false;
+                                break;
+                            }
+                            let Some(new_def) = find_def_by_runtime_key(&new_eval, pp) else {
+                                can_partial = false;
+                                break;
+                            };
+                            let Some(old_def) = find_def_by_runtime_key(&old_eval, pp) else {
+                                can_partial = false;
+                                break;
+                            };
                             // Cursor overlays / structural mismatches are unsafe for partial in-place reconcile.
-                            if new_def.kind == parse::WidgetKind::Cursor || old_def.kind == parse::WidgetKind::Cursor {
-                                can_partial = false; break;
+                            if new_def.kind == parse::WidgetKind::Cursor
+                                || old_def.kind == parse::WidgetKind::Cursor
+                            {
+                                can_partial = false;
+                                break;
                             }
                             if !can_realize_in_place(
                                 parent_entity,
@@ -1504,19 +1552,31 @@ fn handle_ui_packets(
                                 &drag_q.draggables,
                                 &drag_q.droppables,
                             ) {
-                                can_partial = false; break;
+                                can_partial = false;
+                                break;
                             }
-                            partial_parents.push(PartialParent { parent_entity, new_def, old_def });
+                            partial_parents.push(PartialParent {
+                                parent_entity,
+                                new_def,
+                                old_def,
+                            });
                         }
                     }
                     if can_partial && !partial_parents.is_empty() {
                         let mut despawned: HashSet<Entity> = HashSet::new();
                         let mut partial_abort_remount = false;
                         for p in &partial_parents {
-                            let mut old_subdefs: HashMap<String, &parse::WidgetDef> = HashMap::new();
+                            let mut old_subdefs: HashMap<String, &parse::WidgetDef> =
+                                HashMap::new();
                             flatten_defs_by_runtime_key(p.old_def, &mut old_subdefs);
                             let mut existing_sub: HashMap<String, Entity> = HashMap::new();
-                            collect_entities_by_key(p.parent_entity, id, &elements, &children_q, &mut existing_sub);
+                            collect_entities_by_key(
+                                p.parent_entity,
+                                id,
+                                &elements,
+                                &children_q,
+                                &mut existing_sub,
+                            );
                             let mut local_used: HashSet<Entity> = HashSet::new();
                             let realized_entity = realize_node(
                                 &mut commands,
@@ -1560,7 +1620,10 @@ fn handle_ui_packets(
                             // Despawn old entities in this parent subtree that are no longer used.
                             // NOTE: do not blanket-mark the whole subtree as used; removed nodes must despawn.
                             for (k, e) in &existing_sub {
-                                if *e == p.parent_entity || local_used.contains(e) || despawned.contains(e) {
+                                if *e == p.parent_entity
+                                    || local_used.contains(e)
+                                    || despawned.contains(e)
+                                {
                                     continue;
                                 }
                                 if old_subdefs.contains_key(k) {
@@ -1576,8 +1639,10 @@ fn handle_ui_packets(
                         }
                         if can_partial {
                             let dirty_paths = rt.last_eval_dirty_count;
-                            let windowed_vfor_cache_hits = rt.last_eval_stats.windowed_vfor_cache_hits;
-                            let windowed_vfor_cache_misses = rt.last_eval_stats.windowed_vfor_cache_misses;
+                            let windowed_vfor_cache_hits =
+                                rt.last_eval_stats.windowed_vfor_cache_hits;
+                            let windowed_vfor_cache_misses =
+                                rt.last_eval_stats.windowed_vfor_cache_misses;
                             rt.eval_root = Some(new_eval);
                             rt.root_entity = Some(wrapper);
                             ui.roots.insert(id.clone(), wrapper);
@@ -1769,13 +1834,17 @@ fn handle_ui_packets(
                     warn!("ui: too many open screens, ignoring ui_show `{id}`");
                     continue;
                 }
-                let restored = ui.cached_xml(id).is_some().then(|| {
-                    ui.take_cached_for_restore(&mut commands, id)
-                });
+                let restored = ui
+                    .cached_xml(id)
+                    .is_some()
+                    .then(|| ui.take_cached_for_restore(&mut commands, id));
                 match restored.flatten() {
                     Some(mut cached) => {
                         let xml = cached.xml.clone();
-                        if version != 0 && cached.runtime.version != 0 && cached.runtime.version != version {
+                        if version != 0
+                            && cached.runtime.version != 0
+                            && cached.runtime.version != version
+                        {
                             tracing::debug!(target: "ui.perf", screen = %id, cached_version=cached.runtime.version, expected=version, "ui show version mismatch, requesting resync");
                             // keep cache entry? no, it's stale/untrusted; drop active handle and resync
                             ui.cached.insert(id.clone(), cached);
@@ -1787,7 +1856,9 @@ fn handle_ui_packets(
                         }
                         match cached.runtime.eval_root.clone() {
                             Some(old_eval) => {
-                                if version != 0 { cached.runtime.version = version; }
+                                if version != 0 {
+                                    cached.runtime.version = version;
+                                }
                                 ui.activate_restored(id, &xml, cached, old_eval);
                                 info!(
                                     target: "ui.perf",
@@ -1802,7 +1873,9 @@ fn handle_ui_packets(
                             None => {
                                 commands.entity(cached.root).despawn();
                                 outgoing.write(crate::net::OutgoingPacket::reliable(
-                                    exsolis_common::ClientMessage::UiResyncRequest { id: id.clone() },
+                                    exsolis_common::ClientMessage::UiResyncRequest {
+                                        id: id.clone(),
+                                    },
                                 ));
                             }
                         }
@@ -1815,9 +1888,7 @@ fn handle_ui_packets(
                             "ui show without cached copy, requesting resync"
                         );
                         outgoing.write(crate::net::OutgoingPacket::reliable(
-                            exsolis_common::ClientMessage::UiResyncRequest {
-                                id: id.clone(),
-                            },
+                            exsolis_common::ClientMessage::UiResyncRequest { id: id.clone() },
                         ));
                     }
                 }
@@ -1835,7 +1906,10 @@ fn handle_virtual_scroll_range_changes(
             &bevy_ui::ComputedNode,
             &bevy_ui::ScrollPosition,
         ),
-        (Changed<spawn::UiVirtualList>, With<spawn::UiVirtualChildren>),
+        (
+            Changed<spawn::UiVirtualList>,
+            With<spawn::UiVirtualChildren>,
+        ),
     >,
     mut ui: ResMut<UiManager>,
     mut commands: Commands,

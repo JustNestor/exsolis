@@ -18,7 +18,8 @@ use axum::{
     Router,
     body::Body,
     extract::{Path as AxumPath, State},
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::Response,
     routing::get,
 };
 use bevy_app::prelude::*;
@@ -36,12 +37,23 @@ use crate::{
 
 const IDLE_SHUTDOWN: Duration = Duration::from_secs(30);
 
+fn delta_cache_key(requested: &[AssetHash]) -> String {
+    let mut sorted = requested.to_vec();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path).then(a.checksum.cmp(&b.checksum)));
+    sorted
+        .iter()
+        .map(|item| format!("{}:{:016x}", item.path, item.checksum))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 #[derive(Resource)]
 pub struct AssetCatalog {
     assets: HashMap<String, AssetHash>,
     files: HashMap<String, PathBuf>,
     disk_state: HashMap<String, (u64, Option<SystemTime>)>,
     last_scan: Instant,
+    delta_cache: RwLock<HashMap<String, (Instant, Vec<u8>, Vec<AssetHash>)>>,
 }
 
 impl AssetCatalog {
@@ -58,6 +70,7 @@ impl AssetCatalog {
             files,
             disk_state,
             last_scan: Instant::now(),
+            delta_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -68,15 +81,36 @@ impl AssetCatalog {
     }
 
     fn make_delta(&self, requested: &[AssetHash]) -> Result<(Vec<u8>, Vec<AssetHash>), String> {
+        let mut requested_sorted = requested.to_vec();
+        requested_sorted.sort_by(|a, b| a.path.cmp(&b.path).then(a.checksum.cmp(&b.checksum)));
+        let key = delta_cache_key(&requested_sorted);
+
+        if let Ok(cache) = self.delta_cache.read()
+            && let Some((created, bytes, included)) = cache.get(&key)
+            && created.elapsed() < Duration::from_secs(600)
+            && included.len() == requested_sorted.len()
+            && included
+                .iter()
+                .zip(&requested_sorted)
+                .all(|(actual, requested)| {
+                    actual.path == requested.path && actual.checksum == requested.checksum
+                })
+        {
+            return Ok((bytes.clone(), included.clone()));
+        }
+
         let mut builder = PakBuilder::new();
         builder.intent(Intent::Fast);
         let mut included = Vec::new();
-        for item in requested {
+        for item in &requested_sorted {
             let Some(actual) = self.assets.get(&item.path) else {
-                continue;
+                return Err(format!("asset is absent from catalog: {}", item.path));
             };
+            if actual.checksum != item.checksum {
+                return Err(format!("asset checksum changed: {}", item.path));
+            }
             let Some(path) = self.files.get(&item.path) else {
-                continue;
+                return Err(format!("asset file is absent from catalog: {}", item.path));
             };
             builder
                 .add_file(&item.path, path)
@@ -87,7 +121,16 @@ impl AssetCatalog {
         builder.build(&output).map_err(|e| e.to_string())?;
         let bytes = fs::read(&output).map_err(|e| e.to_string());
         let _ = fs::remove_file(output);
-        bytes.map(|bytes| (bytes, included))
+        match bytes {
+            Ok(bytes) => {
+                if let Ok(mut cache) = self.delta_cache.write() {
+                    cache.retain(|_, (created, _, _)| created.elapsed() < Duration::from_secs(600));
+                    cache.insert(key, (Instant::now(), bytes.clone(), included.clone()));
+                }
+                Ok((bytes, included))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn refresh_if_changed(&mut self) -> Option<(Vec<AssetHash>, Vec<String>)> {
@@ -101,7 +144,6 @@ impl AssetCatalog {
         if current_state == self.disk_state {
             return None;
         }
-        self.disk_state = current_state;
         match scan_catalog(&assets_root, &mods_root) {
             Ok((assets, files, state)) => {
                 self.disk_state = state;
@@ -120,6 +162,9 @@ impl AssetCatalog {
                     .collect();
                 self.assets = assets;
                 self.files = files;
+                if let Ok(mut cache) = self.delta_cache.write() {
+                    cache.clear();
+                }
                 Some((changed, removed))
             }
             Err(e) => {
@@ -136,16 +181,28 @@ struct HttpState(Arc<RwLock<HashMap<String, (Instant, bytes::Bytes)>>>);
 async fn download(
     State(state): State<HttpState>,
     AxumPath(ticket): AxumPath<String>,
-) -> Result<Body, StatusCode> {
-    let mut downloads = state
-        .0
-        .write()
+) -> Result<Response, StatusCode> {
+    let bytes = {
+        let mut downloads = state
+            .0
+            .write()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        downloads.retain(|_, (created, _)| created.elapsed() < Duration::from_secs(600));
+        downloads
+            .get(&ticket)
+            .map(|(_, bytes)| bytes.clone())
+            .ok_or(StatusCode::NOT_FOUND)?
+    };
+    let len = bytes.len();
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.exsolis.fastpak")
+        .header(header::CONTENT_LENGTH, len)
+        .header(header::CACHE_CONTROL, "public, max-age=600, immutable")
+        .header(header::ETAG, format!("\"{ticket}\""))
+        .body(Body::from(bytes))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    downloads.retain(|_, (created, _)| created.elapsed() < Duration::from_secs(600));
-    downloads
-        .get(&ticket)
-        .map(|(_, bytes)| Body::from(bytes.clone()))
-        .ok_or(StatusCode::NOT_FOUND)
+    Ok(response)
 }
 
 struct RunningHttp {
@@ -778,4 +835,45 @@ fn temp_pak_path(label: &str) -> PathBuf {
         std::process::id(),
         rand::random::<u64>()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_cache_key_is_order_independent() {
+        let a = AssetHash {
+            path: "a.png".to_owned(),
+            checksum: 1,
+        };
+        let b = AssetHash {
+            path: "b.glb".to_owned(),
+            checksum: 2,
+        };
+        assert_eq!(
+            delta_cache_key(&[a.clone(), b.clone()]),
+            delta_cache_key(&[b, a])
+        );
+    }
+
+    #[test]
+    fn make_delta_rejects_asset_missing_from_catalog() {
+        let catalog = AssetCatalog {
+            assets: HashMap::new(),
+            files: HashMap::new(),
+            disk_state: HashMap::new(),
+            last_scan: Instant::now(),
+            delta_cache: RwLock::new(HashMap::new()),
+        };
+        let requested = AssetHash {
+            path: "missing.png".to_owned(),
+            checksum: 123,
+        };
+        assert!(
+            catalog
+                .make_delta(std::slice::from_ref(&requested))
+                .is_err()
+        );
+    }
 }

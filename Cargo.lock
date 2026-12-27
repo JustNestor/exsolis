@@ -2524,6 +2524,7 @@ dependencies = [
  "vulkano-taskgraph",
  "wgpu-types",
  "winit",
+ "xxhash-rust",
 ]
 
 [[package]]

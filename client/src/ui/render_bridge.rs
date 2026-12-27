@@ -410,8 +410,7 @@ fn sync_ui_images(
             continue;
         }
         if attempted >= MAX_IMAGE_UPLOADS_PER_FRAME
-            || (attempted > 0
-                && sync_started.elapsed().as_millis() >= IMAGE_SYNC_BUDGET_MS)
+            || (attempted > 0 && sync_started.elapsed().as_millis() >= IMAGE_SYNC_BUDGET_MS)
         {
             break;
         }
@@ -540,11 +539,8 @@ fn sync_ui_images(
                 vk.flight_id,
                 |cbf, tcx| {
                     for p in &pending_uploads {
-                        tcx.try_write_buffer::<[u8]>(
-                            p.staging_id,
-                            0..p.rgba.len() as u64,
-                        )?
-                        .copy_from_slice(&p.rgba);
+                        tcx.try_write_buffer::<[u8]>(p.staging_id, 0..p.rgba.len() as u64)?
+                            .copy_from_slice(&p.rgba);
                         cbf.copy_buffer_to_image(&CopyBufferToImageInfo {
                             src_buffer: p.staging_id,
                             dst_image: p.image_id,
@@ -656,14 +652,7 @@ fn extract_ui(
         if *visibility == bevy_camera::visibility::Visibility::Hidden {
             continue;
         }
-        walk(
-            root,
-            &nodes,
-            &registry,
-            &images,
-            to_linear,
-            &mut instances,
-        );
+        walk(root, &nodes, &registry, &images, to_linear, &mut instances);
     }
 
     // bevy_log::info!(
@@ -732,18 +721,8 @@ fn walk(
     to_linear: bool,
     out: &mut Vec<UiInstance>,
 ) {
-    let Ok((
-        computed,
-        transform,
-        clip,
-        bg,
-        border,
-        _outline,
-        text,
-        text_color,
-        children,
-        image,
-    )) = nodes.get(entity)
+    let Ok((computed, transform, clip, bg, border, _outline, text, text_color, children, image)) =
+        nodes.get(entity)
     else {
         return;
     };

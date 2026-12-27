@@ -1784,7 +1784,11 @@ extern "C" fn host_broadcast_action_unreliable(id: i64, payload_json: i64) {
 
 extern "C" fn host_f64_to_str(v: f64) -> i64 {
     // Keep JSON-friendly formatting.
-    let s = if v.fract() == 0.0 && v.abs() < 1e15 { format!("{:.1}", v) } else { v.to_string() };
+    let s = if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{:.1}", v)
+    } else {
+        v.to_string()
+    };
     tesjit::runtime::host_string(&s)
 }
 
@@ -2208,7 +2212,11 @@ extern "C" fn host_inventory_hud_state_json(player: i64) -> i64 {
 }
 
 fn inventory_main_slots_json_value(d: &TsInvData) -> serde_json::Value {
-    let total_slots = if d.slots.is_empty() { 36usize } else { d.slots.len() };
+    let total_slots = if d.slots.is_empty() {
+        36usize
+    } else {
+        d.slots.len()
+    };
     let mut slots = Vec::new();
     for i in 9..total_slots {
         let item = d.slots.get(i).and_then(|s| s.as_ref()).map(|s| {
@@ -2227,7 +2235,11 @@ fn inventory_main_slots_json_value(d: &TsInvData) -> serde_json::Value {
 fn inventory_hotbar_slots_json_value(d: &TsInvData) -> serde_json::Value {
     let mut slots2 = Vec::new();
     for i in 0..9usize {
-        let selected_bg = if i as i32 == d.selected { "#b5b5b5" } else { "#777777" };
+        let selected_bg = if i as i32 == d.selected {
+            "#b5b5b5"
+        } else {
+            "#777777"
+        };
         let item = d.slots.get(i).and_then(|s| s.as_ref()).map(|s| {
             serde_json::json!({
                 "count": s.count,
@@ -2242,14 +2254,17 @@ fn inventory_hotbar_slots_json_value(d: &TsInvData) -> serde_json::Value {
 }
 
 fn inventory_held_item_json_value(d: &TsInvData) -> serde_json::Value {
-    d.held.as_ref().map(|s| {
-        serde_json::json!({
-            "count": s.count,
-            "short": s.short,
-            "color": "#6f8f55",
-            "img": s.img,
+    d.held
+        .as_ref()
+        .map(|s| {
+            serde_json::json!({
+                "count": s.count,
+                "short": s.short,
+                "color": "#6f8f55",
+                "img": s.img,
+            })
         })
-    }).unwrap_or(serde_json::Value::Null)
+        .unwrap_or(serde_json::Value::Null)
 }
 
 extern "C" fn host_inventory_main_slots_json(player: i64) -> i64 {
@@ -2337,11 +2352,7 @@ extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
 
 extern "C" fn host_inventory_ui_state_json_limited(player: i64, rows: i32) -> i64 {
     let player = unsafe { ts_str(player) };
-    let limit = if rows <= 0 {
-        None
-    } else {
-        Some(rows as usize)
-    };
+    let limit = if rows <= 0 { None } else { Some(rows as usize) };
     let s = inventory_ui_state_json_impl(&player, limit);
     tesjit::runtime::host_string(&s)
 }
@@ -2800,7 +2811,12 @@ impl TsRuntime {
             return;
         }
         let handler = handler_for(event);
-        debug!(event, handler, mod_count = self.mods.len(), "ts mod dispatch");
+        debug!(
+            event,
+            handler,
+            mod_count = self.mods.len(),
+            "ts mod dispatch"
+        );
         self.with_outbox(|| {
             for m in &self.mods {
                 let Some(entry) = m.compiled.entry(&handler) else {
@@ -3281,12 +3297,9 @@ pub fn ts_tick_system(world: &mut World) {
         REGISTRY_LEN.with(|l| l.set(blocks.0.len()));
     }
     let catalog_ready = TS_BLOCK_CATALOG_READY.with(|ready| ready.get());
-    if !catalog_ready
-        && let Some(blocks) = world.get_resource::<crate::blocks::ServerBlocks>()
-    {
+    if !catalog_ready && let Some(blocks) = world.get_resource::<crate::blocks::ServerBlocks>() {
         let names = blocks.0.creative_names();
-        let block_names_json =
-            serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
+        let block_names_json = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
         let block_catalog = block_catalog_from_registry(&blocks.0, names);
         TS_BLOCK_NAMES_JSON.with(|v| *v.borrow_mut() = Arc::new(block_names_json));
         TS_BLOCK_CATALOG.with(|v| *v.borrow_mut() = Arc::new(block_catalog));
@@ -4686,7 +4699,10 @@ mod tests {
             drain_mounts(runtime)
         };
 
-        assert!(sent(&runtime, "inv:toggle", true).is_empty(), "press must not mount");
+        assert!(
+            sent(&runtime, "inv:toggle", true).is_empty(),
+            "press must not mount"
+        );
         assert_eq!(
             sent(&runtime, "inv:toggle", false),
             vec!["inv".to_string()],
