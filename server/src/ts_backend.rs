@@ -866,6 +866,12 @@ fn host_fns() -> Vec<HostFn> {
             host_inventory_ui_state_json as *const u8,
         ),
         HostFn::new(
+            "inventory_ui_state_json_limited",
+            vec![Ty::Str, Ty::I32],
+            Ty::Str,
+            host_inventory_ui_state_json_limited as *const u8,
+        ),
+        HostFn::new(
             "inventory_main_slots_json",
             vec![Ty::Str],
             Ty::Str,
@@ -2235,12 +2241,33 @@ extern "C" fn host_inventory_held_item_json(player: i64) -> i64 {
 }
 
 extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
-    let build_started = std::time::Instant::now();
     let player = unsafe { ts_str(player) };
+    let s = inventory_ui_state_json_impl(&player, None);
+    tesjit::runtime::host_string(&s)
+}
+
+extern "C" fn host_inventory_ui_state_json_limited(player: i64, rows: i32) -> i64 {
+    let player = unsafe { ts_str(player) };
+    let limit = if rows <= 0 {
+        None
+    } else {
+        Some(rows as usize)
+    };
+    let s = inventory_ui_state_json_impl(&player, limit);
+    tesjit::runtime::host_string(&s)
+}
+
+/// Shared builder for the inventory mount state. `creative_limit` truncates
+/// the shipped creative catalog to that many rows (A/B test inventories);
+/// `creative_first` always carries the first 10 rows for the plain
+/// (non-virtual) test templates. `None` = full catalog (production path).
+fn inventory_ui_state_json_impl(player: &str, creative_limit: Option<usize>) -> String {
+    let build_started = std::time::Instant::now();
+    let player = player.to_owned();
     let s = TS_INV_DATA.with(|inv_m| {
         let inv_m = inv_m.borrow();
         let Some(d) = inv_m.get(&player) else {
-            return "{\"title\":\"Inventory\",\"selected\":0,\"slots\":[],\"slots2\":[],\"held_item\":null,\"creative\":[]}".to_owned();
+            return "{\"title\":\"Inventory\",\"selected\":0,\"slots\":[],\"slots2\":[],\"held_item\":null,\"creative\":[],\"creative_first\":[]}".to_owned();
         };
         let total_slots = if d.slots.is_empty() { 36usize } else { d.slots.len() };
         let mut slots = Vec::new();
@@ -2276,7 +2303,7 @@ extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
                 "img": s.img,
             })
         });
-        let creative = TS_BLOCK_CATALOG.with(|cat| {
+        let all_rows = TS_BLOCK_CATALOG.with(|cat| {
             let cat = cat.borrow();
             let mut rows: Vec<serde_json::Value> = Vec::new();
             let mut idx: usize = 0;
@@ -2295,6 +2322,12 @@ extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
             }
             rows
         });
+        let creative_first: Vec<serde_json::Value> =
+            all_rows.iter().take(10).cloned().collect();
+        let creative: Vec<serde_json::Value> = match creative_limit {
+            Some(limit) => all_rows.into_iter().take(limit).collect(),
+            None => all_rows,
+        };
         serde_json::json!({
             "title": "Inventory",
             "selected": d.selected,
@@ -2302,6 +2335,7 @@ extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
             "slots2": slots2,
             "held_item": held_item,
             "creative": creative,
+            "creative_first": creative_first,
         })
         .to_string()
     });
@@ -2313,12 +2347,13 @@ extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
         target: "ui.perf",
         player = %player,
         catalog_len,
+        creative_limit = ?creative_limit,
         json_bytes = s.len(),
         build_ms = build_started.elapsed().as_secs_f64() * 1000.0,
         at_ms = exsolis_common::epoch_ms(),
         "built inventory ui state json"
     );
-    tesjit::runtime::host_string(&s)
+    s
 }
 
 extern "C" fn host_block_catalog_count() -> i32 {
