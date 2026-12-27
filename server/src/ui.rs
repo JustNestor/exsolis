@@ -35,6 +35,7 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<UiActionRequested>()
             .add_message::<UiDragRequested>()
+            .add_message::<UiResyncRequested>()
             .init_resource::<OpenScreens>()
             .init_resource::<crate::ui_state::UiStateStore>()
             .add_systems(Update, dispatch_ui_packets.in_set(GameplaySet))
@@ -49,6 +50,12 @@ impl Plugin for UiPlugin {
                 Update,
                 track_open_screens
                     .after(crate::scripting::drain_script_requests)
+                    .before(crate::net::flush_outgoing),
+            )
+            .add_systems(
+                Update,
+                handle_ui_resync
+                    .after(dispatch_ui_packets)
                     .before(crate::net::flush_outgoing),
             );
     }
@@ -84,6 +91,18 @@ pub struct UiDragRequested {
     pub source_id: String,
     pub target_id: String,
     pub data: Option<String>,
+}
+
+/// The client received `UiShow` for a screen it has no cached copy of and
+/// asks for the full mount again. Length-validated in
+/// `dispatch_ui_packets`; existence is checked against `UiStateStore` in
+/// `handle_ui_resync` (a resync for a screen the store never had is a
+/// no-op, so a forged packet can at most bounce one full mount the server
+/// already sent this player).
+#[derive(Message, Debug, Clone)]
+pub struct UiResyncRequested {
+    pub player_id: PlayerId,
+    pub ui_id: String,
 }
 
 /// Which `ui_id`s the server believes are open for which players, purely
@@ -159,6 +178,7 @@ fn track_open_screens(
         };
         let (id, opening) = match msg {
             ServerMessage::UiMount { id, .. } => (id, true),
+            ServerMessage::UiShow { id } => (id, true),
             ServerMessage::UiHide { id } => (id, false),
             ServerMessage::UiPatch { .. } => continue,
             _ => continue,
@@ -201,6 +221,7 @@ pub(crate) fn dispatch_ui_packets(
     screens: Res<OpenScreens>,
     mut ui_action: MessageWriter<UiActionRequested>,
     mut ui_drag: MessageWriter<UiDragRequested>,
+    mut ui_resync: MessageWriter<UiResyncRequested>,
 ) {
     use exsolis_common::ClientMessage;
 
@@ -280,7 +301,35 @@ pub(crate) fn dispatch_ui_packets(
                     data: data.clone(),
                 });
             }
+            ClientMessage::UiResyncRequest { id } => {
+                if id.is_empty() || id.len() > UI_MAX_ID_LEN {
+                    warn!("ui: {player_id} sent bad resync ui_id length, dropping");
+                    continue;
+                }
+                ui_resync.write(UiResyncRequested {
+                    player_id,
+                    ui_id: id.clone(),
+                });
+            }
             _ => {}
+        }
+    }
+}
+
+/// Answers `UiResyncRequested` with the full `UiMount` from the state
+/// store (see `UiStateStore::resync`). Runs after `dispatch_ui_packets`
+/// and before the outgoing flush, in the same frame the request arrived.
+fn handle_ui_resync(
+    mut requests: MessageReader<UiResyncRequested>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
+    mut outgoing: MessageWriter<OutgoingPacket>,
+) {
+    for req in requests.read() {
+        if !ui_state.resync(&mut outgoing, req.player_id, &req.ui_id) {
+            warn!(
+                "ui: {} requested resync of unknown screen `{}`, ignoring",
+                req.player_id, req.ui_id
+            );
         }
     }
 }

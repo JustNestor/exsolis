@@ -204,6 +204,7 @@ fn is_spoofed_loopback(msg: &ServerMessage) -> bool {
         ServerMessage::UiMount { id, .. }
             | ServerMessage::UiPatch { id, .. }
             | ServerMessage::UiHide { id }
+            | ServerMessage::UiShow { id }
             if is_loopback_id(id)
     )
 }

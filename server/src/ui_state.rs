@@ -13,10 +13,21 @@ use exsolis_common::{PlayerId, ServerMessage, UiPatchOp, UiValue};
 
 use crate::net::OutgoingPacket;
 
+/// Cap on retained screens per player (shown + hidden). Hidden screens are
+/// kept so a remount with unchanged xml+state can dedup to `UiShow`; beyond
+/// the cap the oldest hidden entry is evicted (its next mount is a full
+/// `UiMount` again). The client itself only holds `UI_MAX_OPEN` open.
+const MAX_RETAINED_SCREENS_PER_PLAYER: usize = 64;
+
 #[derive(Default)]
 struct ScreenState {
     xml: String,
     state: UiValue,
+    /// False after `hide()`; the entry is retained for `UiShow` dedup.
+    shown: bool,
+    /// A patch changed state while hidden. The client's cached copy is
+    /// stale, so the next mount must be a full `UiMount`, not `UiShow`.
+    dirty_while_hidden: bool,
 }
 
 fn ui_value_stats(value: &UiValue) -> (usize, usize, usize) {
@@ -99,6 +110,9 @@ impl UiStateStore {
         if changed.is_empty() {
             return false;
         }
+        if !screen.shown {
+            screen.dirty_while_hidden = true;
+        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -120,6 +134,17 @@ impl UiStateStore {
         let mount_started = Instant::now();
         let id = id.into();
         let xml = xml.into();
+        // UiShow dedup: this player already has this exact screen (xml +
+        // state), it is currently hidden, and nothing patched it while
+        // hidden — the client's cached copy is still valid, so resend only
+        // the show signal instead of the full (potentially huge) state.
+        let show_dedup = self
+            .screens
+            .get(&player_id)
+            .and_then(|m| m.get(&id))
+            .is_some_and(|s| {
+                !s.shown && !s.dirty_while_hidden && s.xml == xml && s.state == state
+            });
         let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
         let xml_bytes = xml.len();
         tracing::info!(
@@ -130,10 +155,25 @@ impl UiStateStore {
             state_nodes,
             state_arrays,
             state_maps,
+            show_dedup,
             elapsed_ms = mount_started.elapsed().as_secs_f64() * 1000.0,
             at_ms = exsolis_common::epoch_ms(),
             "UiStateStore mount"
         );
+        if show_dedup {
+            if let Some(screen) = self
+                .screens
+                .get_mut(&player_id)
+                .and_then(|m| m.get_mut(&id))
+            {
+                screen.shown = true;
+            }
+            outgoing.write(OutgoingPacket::to(
+                player_id,
+                ServerMessage::UiShow { id },
+            ));
+            return;
+        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiMount {
@@ -142,10 +182,56 @@ impl UiStateStore {
                 state: state.clone(),
             },
         ));
-        self.screens
-            .entry(player_id)
-            .or_default()
-            .insert(id, ScreenState { xml, state });
+        let screens = self.screens.entry(player_id).or_default();
+        if !screens.contains_key(&id) && screens.len() >= MAX_RETAINED_SCREENS_PER_PLAYER {
+            if let Some(oldest_hidden) = screens
+                .iter()
+                .find(|(_, s)| !s.shown)
+                .map(|(k, _)| k.clone())
+            {
+                screens.remove(&oldest_hidden);
+            }
+        }
+        screens.insert(
+            id,
+            ScreenState {
+                xml,
+                state,
+                shown: true,
+                dirty_while_hidden: false,
+            },
+        );
+    }
+
+    /// Resend the full `UiMount` for a retained screen (answer to a client
+    /// `UiResyncRequest` after a `UiShow` it had no cached copy for).
+    /// Returns false when the store has no such screen.
+    pub fn resync(
+        &mut self,
+        outgoing: &mut MessageWriter<OutgoingPacket>,
+        player_id: PlayerId,
+        id: &str,
+    ) -> bool {
+        let Some(screen) = self
+            .screens
+            .get_mut(&player_id)
+            .and_then(|m| m.get_mut(id))
+        else {
+            return false;
+        };
+        let xml = screen.xml.clone();
+        let state = screen.state.clone();
+        screen.shown = true;
+        screen.dirty_while_hidden = false;
+        outgoing.write(OutgoingPacket::to(
+            player_id,
+            ServerMessage::UiMount {
+                id: id.to_owned(),
+                xml,
+                state,
+            },
+        ));
+        true
     }
 
     /// Replace full state; emits `UiPatch Replace` only when changed.
@@ -172,6 +258,9 @@ impl UiStateStore {
         }
         let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
         screen.state = state.clone();
+        if !screen.shown {
+            screen.dirty_while_hidden = true;
+        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -268,6 +357,11 @@ impl UiStateStore {
         if !changed {
             if let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(id)) {
                 screen.state = state;
+                if !screen.shown {
+                    // Mutated without going over the wire: cached client copy
+                    // (if any) is now stale.
+                    screen.dirty_while_hidden = true;
+                }
             }
         }
         tracing::debug!(
@@ -299,6 +393,9 @@ impl UiStateStore {
             return false;
         }
         set_path_value(&mut screen.state, path, value.clone());
+        if !screen.shown {
+            screen.dirty_while_hidden = true;
+        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -327,6 +424,9 @@ impl UiStateStore {
             return false;
         }
         remove_path_value(&mut screen.state, path);
+        if !screen.shown {
+            screen.dirty_while_hidden = true;
+        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -345,8 +445,14 @@ impl UiStateStore {
         player_id: PlayerId,
         id: &str,
     ) {
-        if let Some(screens) = self.screens.get_mut(&player_id) {
-            screens.remove(id);
+        // Retain the entry (marked hidden) so a later identical mount can
+        // dedup to `UiShow`; `clear_player`/the retained cap bound growth.
+        if let Some(screen) = self
+            .screens
+            .get_mut(&player_id)
+            .and_then(|m| m.get_mut(id))
+        {
+            screen.shown = false;
         }
         outgoing.write(OutgoingPacket::to(
             player_id,
@@ -357,7 +463,8 @@ impl UiStateStore {
     pub fn is_open(&self, player_id: PlayerId, id: &str) -> bool {
         self.screens
             .get(&player_id)
-            .is_some_and(|m| m.contains_key(id))
+            .and_then(|m| m.get(id))
+            .is_some_and(|s| s.shown)
     }
 
     pub fn get(&self, player_id: PlayerId, id: &str) -> Option<&UiValue> {
@@ -374,7 +481,12 @@ impl UiStateStore {
     pub fn open_screen_ids(&self, player_id: PlayerId) -> Vec<String> {
         self.screens
             .get(&player_id)
-            .map(|m| m.keys().cloned().collect())
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, s)| s.shown)
+                    .map(|(id, _)| id.clone())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -630,5 +742,109 @@ mod tests {
         );
         assert!(nodes > 2000, "expected 2000+ nodes, got {nodes}");
         assert!(json.len() > 100_000, "expected large JSON payload");
+    }
+
+    #[derive(Resource)]
+    struct TestPhase(u8);
+
+    #[derive(Resource, Default)]
+    struct TestLog(Vec<String>);
+
+    fn test_state(title: &str) -> UiValue {
+        let mut m = BTreeMap::new();
+        m.insert("title".to_string(), UiValue::from(title));
+        UiValue::Map(m)
+    }
+
+    fn drive_store(
+        mut store: ResMut<UiStateStore>,
+        mut out: MessageWriter<OutgoingPacket>,
+        phase: Res<TestPhase>,
+        mut log: ResMut<TestLog>,
+    ) {
+        match phase.0 {
+            1 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Inv")),
+            2 => store.hide(&mut out, 7, "inv"),
+            3 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Inv")),
+            4 => store.hide(&mut out, 7, "inv"),
+            5 => {
+                store.apply_patches(
+                    &mut out,
+                    7,
+                    "inv",
+                    vec![UiPatchOp::Set {
+                        path: "title".to_owned(),
+                        value: UiValue::from("Changed"),
+                    }],
+                );
+            }
+            6 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Changed")),
+            7 => {
+                let ok = store.resync(&mut out, 7, "inv");
+                log.0.push(format!("resync-known={ok}"));
+            }
+            8 => {
+                let ok = store.resync(&mut out, 7, "nope");
+                log.0.push(format!("resync-unknown={ok}"));
+            }
+            _ => {}
+        }
+        log.0.push(format!("is_open={}", store.is_open(7, "inv")));
+    }
+
+    #[test]
+    fn remount_unchanged_while_hidden_dedups_to_ui_show() {
+        use bevy_app::{App, Update};
+        use bevy_ecs::message::Messages;
+
+        let mut app = App::new();
+        app.add_message::<OutgoingPacket>()
+            .init_resource::<UiStateStore>()
+            .insert_resource(TestPhase(0))
+            .init_resource::<TestLog>()
+            .add_systems(Update, drive_store);
+
+        let drain_kinds = |app: &mut App| -> Vec<&'static str> {
+            app.world_mut()
+                .resource_mut::<Messages<OutgoingPacket>>()
+                .drain()
+                .map(|p| match p.payload {
+                    crate::net::Payload::Msg(ServerMessage::UiMount { .. }) => "mount",
+                    crate::net::Payload::Msg(ServerMessage::UiShow { .. }) => "show",
+                    crate::net::Payload::Msg(ServerMessage::UiHide { .. }) => "hide",
+                    crate::net::Payload::Msg(ServerMessage::UiPatch { .. }) => "patch",
+                    _ => "other",
+                })
+                .collect()
+        };
+        let phase = |app: &mut App, n: u8| {
+            app.world_mut().resource_mut::<TestPhase>().0 = n;
+            app.update();
+        };
+
+        phase(&mut app, 1);
+        assert_eq!(drain_kinds(&mut app), vec!["mount"]);
+        phase(&mut app, 2);
+        assert_eq!(drain_kinds(&mut app), vec!["hide"]);
+        // Identical remount while hidden -> UiShow, no state resend.
+        phase(&mut app, 3);
+        assert_eq!(drain_kinds(&mut app), vec!["show"]);
+        phase(&mut app, 4);
+        assert_eq!(drain_kinds(&mut app), vec!["hide"]);
+        // Patch while hidden dirties the cached copy...
+        phase(&mut app, 5);
+        assert_eq!(drain_kinds(&mut app), vec!["patch"]);
+        // ...so even a mount matching the patched store state is a full UiMount.
+        phase(&mut app, 6);
+        assert_eq!(drain_kinds(&mut app), vec!["mount"]);
+        // Resync of a known screen emits a full mount; unknown is a no-op.
+        phase(&mut app, 7);
+        assert_eq!(drain_kinds(&mut app), vec!["mount"]);
+        phase(&mut app, 8);
+        assert!(drain_kinds(&mut app).is_empty());
+
+        let log = app.world().resource::<TestLog>().0.join(" ");
+        assert!(log.contains("resync-known=true"), "{log}");
+        assert!(log.contains("resync-unknown=false"), "{log}");
     }
 }

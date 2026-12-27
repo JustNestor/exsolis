@@ -1067,19 +1067,30 @@ struct DragQueries<'w, 's> {
     droppables: Query<'w, 's, &'static drag::Droppable>,
 }
 
+/// Bundled so `handle_ui_packets` stays under Bevy's system-param limit.
+#[derive(bevy_ecs::system::SystemParam)]
+struct UiVisualQueries<'w, 's> {
+    texts: Query<
+        'w,
+        's,
+        (
+            &'static mut bevy_ui::prelude::Text,
+            &'static mut bevy_text::TextColor,
+            &'static mut bevy_text::TextFont,
+        ),
+    >,
+    images: Query<'w, 's, &'static mut spawn::UiImageSrc>,
+    bgs: Query<'w, 's, &'static mut bevy_ui::BackgroundColor>,
+    borders: Query<'w, 's, &'static mut bevy_ui::BorderColor>,
+    nodes: Query<'w, 's, &'static mut bevy_ui::Node>,
+}
+
 fn handle_ui_packets(
     mut incoming: MessageReader<IncomingPacket>,
+    mut outgoing: MessageWriter<crate::net::OutgoingPacket>,
     mut ui: ResMut<UiManager>,
     mut commands: Commands,
-    mut texts: Query<(
-        &mut bevy_ui::prelude::Text,
-        &mut bevy_text::TextColor,
-        &mut bevy_text::TextFont,
-    )>,
-    mut images: Query<&mut spawn::UiImageSrc>,
-    mut bgs: Query<&mut bevy_ui::BackgroundColor>,
-    mut borders: Query<&mut bevy_ui::BorderColor>,
-    mut nodes: Query<&mut bevy_ui::Node>,
+    mut visual: UiVisualQueries,
     elements: Query<(Entity, &spawn::UiElement)>,
     click_actions: Query<&spawn::UiClickAction>,
     enter_actions: Query<&spawn::UiPointerEnterAction>,
@@ -1089,6 +1100,13 @@ fn handle_ui_packets(
     virtual_lists: Query<&spawn::UiVirtualList>,
     children_q: Query<&bevy_ecs::hierarchy::Children>,
 ) {
+    let UiVisualQueries {
+        texts: mut texts,
+        images: mut images,
+        bgs: mut bgs,
+        borders: mut borders,
+        nodes: mut nodes,
+    } = visual;
     for IncomingPacket(msg) in incoming.read() {
         match msg {
             ServerMessage::UiMount { id, xml, state } => {
@@ -1500,6 +1518,68 @@ fn handle_ui_packets(
                 }
             }
             ServerMessage::UiHide { id } => ui.hide(&mut commands, id),
+            ServerMessage::UiShow { id } => {
+                // Server guarantees xml+state unchanged since we last got
+                // them: restore the cached copy when we have one, else ask
+                // for a full resync (cache evicted / never mounted here).
+                let show_started = Instant::now();
+                if ui.roots.contains_key(id) {
+                    tracing::debug!(
+                        target: "ui.perf",
+                        screen = %id,
+                        "ui show ignored (already open)"
+                    );
+                    continue;
+                }
+                if !ui.roots.contains_key(id) && ui.roots.len() >= UI_MAX_OPEN {
+                    warn!("ui: too many open screens, ignoring ui_show `{id}`");
+                    continue;
+                }
+                let restored = ui.cached_xml(id).is_some().then(|| {
+                    ui.take_cached_for_restore(&mut commands, id)
+                });
+                match restored.flatten() {
+                    Some(cached) => {
+                        let xml = cached.xml.clone();
+                        match cached.runtime.eval_root.clone() {
+                            Some(old_eval) => {
+                                ui.activate_restored(id, &xml, cached, old_eval);
+                                info!(
+                                    target: "ui.perf",
+                                    screen = %id,
+                                    total_ms = show_started.elapsed().as_secs_f64() * 1000.0,
+                                    cache_hit = true,
+                                    at_ms = exsolis_common::epoch_ms(),
+                                    "ui mounted (UiShow cache restore)"
+                                );
+                            }
+                            None => {
+                                // Cached but never evaluated: safest is a
+                                // resync (server still has full state).
+                                commands.entity(cached.root).despawn();
+                                outgoing.write(crate::net::OutgoingPacket::reliable(
+                                    exsolis_common::ClientMessage::UiResyncRequest {
+                                        id: id.clone(),
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    None => {
+                        tracing::debug!(
+                            target: "ui.perf",
+                            screen = %id,
+                            at_ms = exsolis_common::epoch_ms(),
+                            "ui show without cached copy, requesting resync"
+                        );
+                        outgoing.write(crate::net::OutgoingPacket::reliable(
+                            exsolis_common::ClientMessage::UiResyncRequest {
+                                id: id.clone(),
+                            },
+                        ));
+                    }
+                }
+            }
             _ => {}
         }
     }

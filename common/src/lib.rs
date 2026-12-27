@@ -16,7 +16,7 @@ pub use chunk_blocks::{CHUNK_SIZE, CHUNK_VOLUME, ChunkBlocks};
 /// Bumped to 3 for the entity messages (`SpawnEntity`, `DespawnEntity`,
 /// `EntityStateUpdate`). `EntityKind` gained variants, so an old client's
 /// decode of a new server's stream would desync rather than fail cleanly.
-pub const PROTOCOL_ID: u64 = 6;
+pub const PROTOCOL_ID: u64 = 7;
 pub const SERVER_ADDR: &str = "127.0.0.1:5000";
 pub const TICK_RATE: f32 = 20.0;
 
@@ -286,6 +286,12 @@ pub enum ClientMessage {
         pos: BlockPos,
         action: String,
     },
+    /// Client has no cached copy of a screen the server `UiShow`n; asks the
+    /// server to resend the full `UiMount` from its state store. Appended
+    /// last so existing variant indices don't shift.
+    UiResyncRequest {
+        id: String,
+    },
 }
 
 /// Typed value for SDUI state stores and patch payloads.
@@ -457,6 +463,15 @@ pub enum ServerMessage {
     },
     /// Unmount the named UI screen. Unknown ids are ignored. ReliableOrdered.
     UiHide {
+        id: String,
+    },
+    /// Re-show a previously mounted (and since hidden) screen whose xml +
+    /// state are unchanged since the client last received them. The client
+    /// restores its cached copy; if it has none (evicted / new session) it
+    /// answers with `ClientMessage::UiResyncRequest`. Lets mods remount
+    /// large-state screens (e.g. a 2000-item catalog) without reshipping
+    /// the full state on every reopen. ReliableOrdered.
+    UiShow {
         id: String,
     },
     RegisterKeybind {
@@ -705,6 +720,9 @@ mod ui_value_tests {
             ServerMessage::UiHide {
                 id: "inv".to_string(),
             },
+            ServerMessage::UiShow {
+                id: "inv".to_string(),
+            },
         ];
 
         for msg in &messages {
@@ -732,6 +750,9 @@ mod ui_value_tests {
                     assert_eq!((a, b), (c, d));
                 }
                 (ServerMessage::UiHide { id: a }, ServerMessage::UiHide { id: b }) => {
+                    assert_eq!(a, b);
+                }
+                (ServerMessage::UiShow { id: a }, ServerMessage::UiShow { id: b }) => {
                     assert_eq!(a, b);
                 }
                 (a, b) => panic!("variant mismatch: {a:?} vs {b:?}"),
