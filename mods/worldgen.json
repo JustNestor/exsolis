@@ -1,0 +1,32 @@
+{
+  "seed": 12345,
+  "terrain": {
+    "continentalness": { "frequency": 0.001, "amplitude": 1.0, "octaves": 4, "persistence": 0.5, "lacunarity": 2.0 },
+    "erosion":         { "frequency": 0.002, "amplitude": 1.0, "octaves": 4, "persistence": 0.5, "lacunarity": 2.0 },
+    "peaks_valleys":   { "frequency": 0.005, "amplitude": 1.0, "octaves": 3, "persistence": 0.5, "lacunarity": 2.0 },
+    "base_height": 64.0,
+    "height_scale": 64.0
+  },
+  "caves": {
+    "enabled": true,
+    "cave_noise":        { "frequency": 0.02,  "amplitude": 1.0, "octaves": 2, "persistence": 0.5, "lacunarity": 2.0 },
+    "carver_noise":      { "frequency": 0.005, "amplitude": 1.0, "octaves": 3, "persistence": 0.5, "lacunarity": 2.0 },
+    "cave_threshold": 0.4,
+    "carver_threshold": 0.3,
+    "large_cave_threshold": 0.6,
+    "carver_frequency": 0.003
+  },
+  "biomes": {
+    "temperature": { "frequency": 0.0005, "amplitude": 1.0, "octaves": 3, "persistence": 0.5, "lacunarity": 2.0 },
+    "humidity":    { "frequency": 0.0007, "amplitude": 1.0, "octaves": 3, "persistence": 0.5, "lacunarity": 2.0 },
+    "continentalness_weight": 1.0,
+    "erosion_weight": 1.0
+  },
+  "surface": {
+    "top_block": 3,
+    "filler_block": 2,
+    "stone_block": 1,
+    "water_level": 63,
+    "beach_depth": 4
+  }
+}

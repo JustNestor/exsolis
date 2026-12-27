@@ -1,6 +1,5 @@
 use super::*;
 use crate::net::{self, OutgoingPacket, SendTarget};
-use crate::scripting::ScriptRuntime;
 #[cfg(feature = "advanced_worldgen")]
 use crate::terrain::WorldGen;
 use bevy_renet::RenetServer;
@@ -57,8 +56,6 @@ impl Plugin for ChunksPlugin {
                     poll_generation_tasks,
                     stream_chunks_to_players,
                     unload_out_of_range_chunks,
-                    #[cfg(feature = "advanced_worldgen")]
-                    reload_worldgen_config,
                 )
                     .chain()
                     .in_set(net::GameplaySet),
@@ -67,23 +64,25 @@ impl Plugin for ChunksPlugin {
 }
 
 #[cfg(feature = "advanced_worldgen")]
-/// Initialize the world generator after scripting is ready
-fn init_world_gen(mut commands: Commands, runtime: NonSend<ScriptRuntime>) {
-    let world_gen = WorldGen::from_lua(runtime.lua());
+/// Initialize the world generator from `mods/worldgen.json`.
+fn init_world_gen(mut commands: Commands) {
+    let world_gen = WorldGen::from_config_file();
     commands.insert_resource(world_gen);
 }
 
 #[cfg(not(feature = "advanced_worldgen"))]
-/// Initialize the world generator (simple generator - no Lua config needed)
-fn init_world_gen(mut commands: Commands, _runtime: NonSend<ScriptRuntime>) {
+/// Initialize the world generator (simple generator - no config needed)
+fn init_world_gen(mut commands: Commands) {
     let world_gen = SimpleWorldGen::new();
     commands.insert_resource(world_gen);
 }
 
 #[cfg(feature = "advanced_worldgen")]
-/// Reload worldgen config when mods are reloaded
-fn reload_worldgen_config(mut commands: Commands, runtime: NonSend<ScriptRuntime>) {
-    let world_gen = WorldGen::from_lua(runtime.lua());
+/// Reload worldgen config when the config file changes.
+fn reload_worldgen_config(mut commands: Commands) {
+    // Simple reload: re-read config each time this system runs (cheap, gated by feature).
+    // Future: watch mtime/content hash.
+    let world_gen = WorldGen::from_config_file();
     commands.insert_resource(world_gen);
 }
 

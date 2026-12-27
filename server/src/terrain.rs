@@ -522,9 +522,9 @@ pub struct WorldGen {
 }
 
 impl WorldGen {
-    /// Create a new WorldGen from a Lua state
-    pub fn from_lua(lua: &mlua::Lua) -> Self {
-        let config = load_worldgen_config(lua).unwrap_or_default();
+    /// Create a new WorldGen from `mods/worldgen.json` (falls back to defaults).
+    pub fn from_config_file() -> Self {
+        let config = load_worldgen_config().unwrap_or_default();
         let generator = WorldGenerator::new(config.clone());
         Self { generator, config }
     }
@@ -535,178 +535,83 @@ impl WorldGen {
     }
 }
 
-/// Load world generation config from Lua
-pub fn load_worldgen_config(lua: &mlua::Lua) -> mlua::Result<WorldGenConfig> {
-    let globals = lua.globals();
-    let config_table: mlua::Table = globals
-        .get("worldgen")
-        .unwrap_or_else(|_| lua.create_table().unwrap());
+/// Load world generation config from `mods/worldgen.json`.
+pub fn load_worldgen_config() -> Result<WorldGenConfig, String> {
+    let path = crate::assets::mods_directory().join("worldgen.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    load_worldgen_config_from_value(&v)
+}
 
-    let seed: u64 = config_table.get("seed").unwrap_or(12345);
-
-    let terrain_table: mlua::Table = config_table
-        .get("terrain")
-        .unwrap_or_else(|_| lua.create_table().unwrap());
-    let caves_table: mlua::Table = config_table
-        .get("caves")
-        .unwrap_or_else(|_| lua.create_table().unwrap());
-    let biomes_table: mlua::Table = config_table
-        .get("biomes")
-        .unwrap_or_else(|_| lua.create_table().unwrap());
-    let surface_table: mlua::Table = config_table
-        .get("surface")
-        .unwrap_or_else(|_| lua.create_table().unwrap());
+fn load_worldgen_config_from_value(v: &serde_json::Value) -> Result<WorldGenConfig, String> {
+    let seed = v.get("seed").and_then(|x| x.as_u64()).unwrap_or(12345);
+    let terrain = v.get("terrain").cloned().unwrap_or(serde_json::Value::Null);
+    let caves = v.get("caves").cloned().unwrap_or(serde_json::Value::Null);
+    let biomes = v.get("biomes").cloned().unwrap_or(serde_json::Value::Null);
+    let surface = v.get("surface").cloned().unwrap_or(serde_json::Value::Null);
 
     let terrain = TerrainConfig {
-        continentalness: load_noise_layer(
-            &terrain_table,
-            "continentalness",
-            &NoiseLayerConfig {
-                frequency: 0.001,
-                amplitude: 1.0,
-                octaves: 4,
-                persistence: 0.5,
-                lacunarity: 2.0,
-            },
-        ),
-        erosion: load_noise_layer(
-            &terrain_table,
-            "erosion",
-            &NoiseLayerConfig {
-                frequency: 0.002,
-                amplitude: 1.0,
-                octaves: 4,
-                persistence: 0.5,
-                lacunarity: 2.0,
-            },
-        ),
-        peaks_valleys: load_noise_layer(
-            &terrain_table,
-            "peaks_valleys",
-            &NoiseLayerConfig {
-                frequency: 0.005,
-                amplitude: 1.0,
-                octaves: 3,
-                persistence: 0.5,
-                lacunarity: 2.0,
-            },
-        ),
-        base_height: terrain_table.get("base_height").unwrap_or(64.0),
-        height_scale: terrain_table.get("height_scale").unwrap_or(64.0),
+        continentalness: load_noise_layer(&terrain, "continentalness", &NoiseLayerConfig {
+            frequency: 0.001, amplitude: 1.0, octaves: 4, persistence: 0.5, lacunarity: 2.0,
+        }),
+        erosion: load_noise_layer(&terrain, "erosion", &NoiseLayerConfig {
+            frequency: 0.002, amplitude: 1.0, octaves: 4, persistence: 0.5, lacunarity: 2.0,
+        }),
+        peaks_valleys: load_noise_layer(&terrain, "peaks_valleys", &NoiseLayerConfig {
+            frequency: 0.005, amplitude: 1.0, octaves: 3, persistence: 0.5, lacunarity: 2.0,
+        }),
+        base_height: terrain.get("base_height").and_then(|x| x.as_f64()).unwrap_or(64.0),
+        height_scale: terrain.get("height_scale").and_then(|x| x.as_f64()).unwrap_or(64.0),
     };
 
     let caves = CavesConfig {
-        enabled: caves_table.get("enabled").unwrap_or(true),
-        cave_noise: load_noise_layer(
-            &caves_table,
-            "cave_noise",
-            &NoiseLayerConfig {
-                frequency: 0.02,
-                amplitude: 1.0,
-                octaves: 2,
-                persistence: 0.5,
-                lacunarity: 2.0,
-            },
-        ),
-        carver_noise: load_noise_layer(
-            &caves_table,
-            "carver_noise",
-            &NoiseLayerConfig {
-                frequency: 0.005,
-                amplitude: 1.0,
-                octaves: 3,
-                persistence: 0.5,
-                lacunarity: 2.0,
-            },
-        ),
-        cave_threshold: caves_table.get("cave_threshold").unwrap_or(0.4),
-        carver_threshold: caves_table.get("carver_threshold").unwrap_or(0.3),
-        large_cave_threshold: caves_table.get("large_cave_threshold").unwrap_or(0.6),
-        carver_frequency: caves_table.get("carver_frequency").unwrap_or(0.003),
+        enabled: caves.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
+        cave_noise: load_noise_layer(&caves, "cave_noise", &NoiseLayerConfig {
+            frequency: 0.02, amplitude: 1.0, octaves: 2, persistence: 0.5, lacunarity: 2.0,
+        }),
+        carver_noise: load_noise_layer(&caves, "carver_noise", &NoiseLayerConfig {
+            frequency: 0.005, amplitude: 1.0, octaves: 3, persistence: 0.5, lacunarity: 2.0,
+        }),
+        cave_threshold: caves.get("cave_threshold").and_then(|x| x.as_f64()).unwrap_or(0.4),
+        carver_threshold: caves.get("carver_threshold").and_then(|x| x.as_f64()).unwrap_or(0.3),
+        large_cave_threshold: caves.get("large_cave_threshold").and_then(|x| x.as_f64()).unwrap_or(0.6),
+        carver_frequency: caves.get("carver_frequency").and_then(|x| x.as_f64()).unwrap_or(0.003),
     };
 
     let biomes = BiomesConfig {
-        temperature: load_noise_layer(
-            &biomes_table,
-            "temperature",
-            &NoiseLayerConfig {
-                frequency: 0.0005,
-                amplitude: 1.0,
-                octaves: 3,
-                persistence: 0.5,
-                lacunarity: 2.0,
-            },
-        ),
-        humidity: load_noise_layer(
-            &biomes_table,
-            "humidity",
-            &NoiseLayerConfig {
-                frequency: 0.0007,
-                amplitude: 1.0,
-                octaves: 3,
-                persistence: 0.5,
-                lacunarity: 2.0,
-            },
-        ),
-        continentalness_weight: biomes_table.get("continentalness_weight").unwrap_or(1.0),
-        erosion_weight: biomes_table.get("erosion_weight").unwrap_or(1.0),
+        temperature: load_noise_layer(&biomes, "temperature", &NoiseLayerConfig {
+            frequency: 0.0005, amplitude: 1.0, octaves: 3, persistence: 0.5, lacunarity: 2.0,
+        }),
+        humidity: load_noise_layer(&biomes, "humidity", &NoiseLayerConfig {
+            frequency: 0.0007, amplitude: 1.0, octaves: 3, persistence: 0.5, lacunarity: 2.0,
+        }),
+        continentalness_weight: biomes.get("continentalness_weight").and_then(|x| x.as_f64()).unwrap_or(1.0),
+        erosion_weight: biomes.get("erosion_weight").and_then(|x| x.as_f64()).unwrap_or(1.0),
     };
 
     let surface = SurfaceConfig {
-        top_block: read_block_id(
-            &surface_table,
-            "top_block",
-            exsolis_common::legacy_ids::GRASS,
-        ),
-        filler_block: read_block_id(
-            &surface_table,
-            "filler_block",
-            exsolis_common::legacy_ids::DIRT,
-        ),
-        stone_block: read_block_id(
-            &surface_table,
-            "stone_block",
-            exsolis_common::legacy_ids::STONE,
-        ),
-        water_level: surface_table.get("water_level").unwrap_or(63),
-        beach_depth: surface_table.get("beach_depth").unwrap_or(4),
+        top_block: read_block_id(&surface, "top_block", exsolis_common::legacy_ids::GRASS),
+        filler_block: read_block_id(&surface, "filler_block", exsolis_common::legacy_ids::DIRT),
+        stone_block: read_block_id(&surface, "stone_block", exsolis_common::legacy_ids::STONE),
+        water_level: surface.get("water_level").and_then(|x| x.as_i64()).unwrap_or(63) as i32,
+        beach_depth: surface.get("beach_depth").and_then(|x| x.as_u64()).unwrap_or(4) as u32,
     };
 
-    Ok(WorldGenConfig {
-        seed,
-        terrain,
-        caves,
-        biomes,
-        surface,
-    })
+    Ok(WorldGenConfig { seed, terrain, caves, biomes, surface })
 }
 
-/// Read a legacy u8 block id from a Lua config table, falling back to
-/// `default` when missing or unknown. Frozen M0 ids match `BlockId`
-/// numerically, so the cast is a no-op for the built-in set.
-fn read_block_id(table: &mlua::Table, key: &str, default: u8) -> BlockId {
-    let raw: u8 = table.get(key).unwrap_or(default);
-    if raw <= exsolis_common::legacy_ids::CHEST {
-        raw as BlockId
-    } else {
-        default as BlockId
-    }
+fn read_block_id(table: &serde_json::Value, key: &str, default: u8) -> BlockId {
+    let raw = table.get(key).and_then(|x| x.as_u64()).unwrap_or(default as u64) as u8;
+    if raw <= exsolis_common::legacy_ids::CHEST { raw as BlockId } else { default as BlockId }
 }
 
-fn load_noise_layer(
-    table: &mlua::Table,
-    key: &str,
-    default: &NoiseLayerConfig,
-) -> NoiseLayerConfig {
-    let layer_table: Option<mlua::Table> = table.get(key).ok();
-    match layer_table {
-        Some(t) => NoiseLayerConfig {
-            frequency: t.get("frequency").unwrap_or(default.frequency),
-            amplitude: t.get("amplitude").unwrap_or(default.amplitude),
-            octaves: t.get("octaves").unwrap_or(default.octaves),
-            persistence: t.get("persistence").unwrap_or(default.persistence),
-            lacunarity: t.get("lacunarity").unwrap_or(default.lacunarity),
-        },
-        None => default.clone(),
+fn load_noise_layer(table: &serde_json::Value, key: &str, default: &NoiseLayerConfig) -> NoiseLayerConfig {
+    let Some(t) = table.get(key) else { return default.clone(); };
+    NoiseLayerConfig {
+        frequency: t.get("frequency").and_then(|x| x.as_f64()).unwrap_or(default.frequency),
+        amplitude: t.get("amplitude").and_then(|x| x.as_f64()).unwrap_or(default.amplitude),
+        octaves: t.get("octaves").and_then(|x| x.as_u64()).unwrap_or(default.octaves as u64) as u32,
+        persistence: t.get("persistence").and_then(|x| x.as_f64()).unwrap_or(default.persistence),
+        lacunarity: t.get("lacunarity").and_then(|x| x.as_f64()).unwrap_or(default.lacunarity),
     }
 }

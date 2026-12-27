@@ -677,6 +677,24 @@ fn host_fns() -> Vec<HostFn> {
             host_register_keybind as *const u8,
         ),
         HostFn::new(
+            "broadcast_action",
+            vec![Ty::Str, Ty::Str],
+            Ty::Void,
+            host_broadcast_action as *const u8,
+        ),
+        HostFn::new(
+            "broadcast_action_unreliable",
+            vec![Ty::Str, Ty::Str],
+            Ty::Void,
+            host_broadcast_action_unreliable as *const u8,
+        ),
+        HostFn::new(
+            "f64_to_str",
+            vec![Ty::F64],
+            Ty::Str,
+            host_f64_to_str as *const u8,
+        ),
+        HostFn::new(
             "block_names_json",
             vec![],
             Ty::Str,
@@ -1744,6 +1762,30 @@ extern "C" fn host_register_keybind(id: i64, key: i64, description: i64) {
         description,
         category: "mods".to_owned(),
     });
+}
+
+extern "C" fn host_broadcast_action(id: i64, payload_json: i64) {
+    let (id, payload_json) = unsafe { (ts_str(id), ts_str(payload_json)) };
+    queue(ScriptRequest::BroadcastAction {
+        id,
+        payload_json,
+        unreliable: false,
+    });
+}
+
+extern "C" fn host_broadcast_action_unreliable(id: i64, payload_json: i64) {
+    let (id, payload_json) = unsafe { (ts_str(id), ts_str(payload_json)) };
+    queue(ScriptRequest::BroadcastAction {
+        id,
+        payload_json,
+        unreliable: true,
+    });
+}
+
+extern "C" fn host_f64_to_str(v: f64) -> i64 {
+    // Keep JSON-friendly formatting.
+    let s = if v.fract() == 0.0 && v.abs() < 1e15 { format!("{:.1}", v) } else { v.to_string() };
+    tesjit::runtime::host_string(&s)
 }
 
 extern "C" fn host_block_names_json() -> i64 {
