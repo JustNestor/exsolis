@@ -18,7 +18,6 @@ If you are new to the codebase, read these in order:
 |---|---|
 | **[TypeScript modding — how to use it](scripting/typescript-modding.md)** | Writing a TS mod: the language subset, the host API, typed ECS queries, resources, `Commands.spawn`, and worked examples. |
 | **[TypeScript runtime — how it works](scripting/typescript-runtime.md)** | The compiler pipeline, the host ABI, the sandbox, hot reload, and the DWARF type-layout database. |
-| **[Lua modding](lua-modding.md)** | The `api.*` surface, events, and the shared request translator. |
 | **[Mod visual effects](mod-effects.md)** | Server-authored actions, client shader packages, and instance pooling. |
 
 ## UI

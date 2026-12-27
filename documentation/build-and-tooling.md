@@ -37,21 +37,6 @@ The second step reads the DWARF out of the built binary and writes the versioned
 
 See [scripting/typescript-runtime.md](scripting/typescript-runtime.md) for what the database is for.
 
-### `just bench-scripting`
-
-This one is a script rather than a single command, because it has to run **isolated cargo graphs**:
-
-- `crates/bms-bench` is excluded from the workspace and built once per Lua backend (`bms-luajit`, `bms-luau`, `bms-lua54`).
-- `crates/lua-bench-{luajit,luau,lua54}` are excluded for the same reason.
-
-The exclusion is not cosmetic. `mlua` unifies features per version and `mlua-sys` declares `links = "lua"`, so **two Lua backends can never coexist in one cargo graph**. Each runner has to be a separate subprocess.
-
-The recipe then parses the criterion output and the isolated runner JSON and prints one table:
-
-```
-== ecs_step, N=10000, x += v*dt: ns per row per step ==
-backend          ns/row    vs native
-```
 
 ## Build profiles
 

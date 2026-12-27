@@ -83,4 +83,4 @@ _Add your project-specific conventions here_
 - **No game mechanics in engine `.rs`.** Inventory/creative/hotbar UX, item/game rules, crafting/quests/mode flows, and similar gameplay behavior belong to **mods/scripts**.
 - If a feature answers “how this game plays” -> mod. If it answers “how any mod can render UI / run scripts / sync generic state safely” -> engine primitive.
 - Do not add “temporary” gameplay shortcuts in Rust; extend mod/script API instead.
-- **TS is the canonical mod/scripting direction.** Do not add new Lua gameplay/mod code; Lua removal is tracked in Beads and documented in `documentation/architecture/engine-mod-boundary.md`.
+- **TS is the canonical mod/scripting direction.** Lua runtime/mod code has been removed; do not reintroduce Lua dependencies.

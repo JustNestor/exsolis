@@ -39,16 +39,15 @@ If a feature answers "how this game plays", it belongs to a mod. If it answers "
 - `server/src/creative.rs` — owns inventory screen mount/refresh, creative catalog, click/give flow, inv keybind behavior. Should be removed/migrated to mod.
 - `server/src/ui.rs` — contains hardcoded HUD sync/state for hotbar (`sync_hud`, `hud_state`).
 - `server/src/inventory_sync.rs` + `server/src/main.rs` wiring mixes protocol sync with game-specific HUD/UI behavior.
-- `mods/player_inventory.lua` exists but is only partial; canonical mod implementation should move to TS.
+- `mods/ts/player_inventory.ts` is the canonical inventory mod implementation.
 
-## Lua removal plan (next-session visible)
+## Scripting direction
 
-Decision: **remove Lua from the project**.
+Decision: **TS is the canonical scripting/mod language. Lua has been removed.**
 
-- TS is the canonical scripting/mod language.
-- Do not add new Lua gameplay/mod code.
-- Migration plan: port remaining Lua mods (`mods/*.lua`) to TS mods, migrate runtime/API/tests/docs, then delete Lua runtime integration and Lua assets.
-- Track execution in Beads (see bead created for Lua removal plan).
+- Do not add Lua gameplay/mod code or runtime dependencies.
+- New mod behavior belongs in TS mods under `mods/**/*.ts`.
+- Engine/mod API extensions should be generic TS host primitives, not gameplay shortcuts.
 
 ## Documentation rule
 

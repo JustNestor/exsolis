@@ -4,7 +4,7 @@
 
 **A voxel game engine written in Rust — Bevy ECS for the simulation, a hand-rolled Vulkan renderer for the pixels, and two scripting backends for the mods.**
 
-`exsolis` is a Minecraft-flavoured voxel world: infinite streamed chunks, a data-driven block registry, entities with skeletal animation, server-driven UI, and a modding layer that lets you write Lua *or* statically-typed TypeScript against the live ECS.
+`exsolis` is a Minecraft-flavoured voxel world: infinite streamed chunks, a data-driven block registry, entities with skeletal animation, server-driven UI, and a TypeScript modding layer compiled against the live ECS.
 
 </div>
 
@@ -35,7 +35,7 @@
 | **Custom renderer** | Not Bevy Render — a Vulkano task-graph pipeline with a sub-allocated vertex/index arena, a three-stage chunk mesher, bindless textures, and a separate UI pass. |
 | **glTF + animation** | Hand-written glTF loader with MikkTSpace tangents, joint-space baking, rigid single-influence skinning, and an animation clip layer. |
 | **Server-driven UI** | The server sends XML templates; the client parses them into a Bevy UI entity tree and reports clicks back as actions. |
-| **Two mod backends** | Lua via `mlua` (hot-reloading, event-driven) *and* TypeScript compiled to native code by a custom Cranelift JIT (`tesjit`). |
+| **TypeScript mods** | TypeScript mods compiled to native code by a custom Cranelift JIT (`tesjit`), hot-reloaded. |
 | **Typed ECS for mods** | Mods write typed `Query<[Entity, Mut<Position>]>`, `Res<T>` / `Mut<T>` systems and `Commands.spawn` — compiled ahead of time, not reflected at runtime. |
 | **Asset delivery** | A memory-mapped `.pak` archive (`fastpak`) with O(1) lookup, per-asset zstd frames, HTTP delta delivery, and hot reload while the server runs. |
 | **Real Rust layouts for mods** | A DWARF exporter turns the server binary's debug info into a queryable type database, so mods address genuine Rust structs instead of guessed offsets. |
@@ -48,7 +48,6 @@
 graph LR
     C[exsolis client<br/>Vulkano renderer · glTF · UI] <-->|Renet UDP<br/>netcode + channels| S[exsolis server<br/>Bevy ECS · chunks · entities]
     S -->|HTTP :5001| C
-    S --> L[Lua mods<br/>mlua]
     S --> T[TypeScript mods<br/>tesjit / Cranelift]
     T -.->|layout offsets| D[(types.tdb<br/>from DWARF)]
     S --> P[(fastpak .pak<br/>assets)]
@@ -90,7 +89,7 @@ The client connects to `127.0.0.1:5000` by default. Assets are served over HTTP 
 | `EXSOLIS_ASSET_BIND_ADDR` | `0.0.0.0:5001` | Address the asset HTTP listener binds to. |
 | `EXSOLIS_ASSET_BASE_URL` | `http://<public host>:5001` | Public origin clients download assets from — point it at an HTTPS reverse proxy in production. |
 | `EXSOLIS_ASSET_CACHE_DIR` | `~/.exso/downloaded/` | Persistent client-side asset cache (kept outside the repo). |
-| `EXSOLIS_MODS_DIR` | `mods/` | Directory the server scans for Lua and TypeScript mods. |
+| `EXSOLIS_MODS_DIR` | `mods/` | Directory the server scans for TypeScript mods. |
 | `EXSOLIS_TYPES_DB` | `./types.tdb` | Exported type layout database the server loads at startup. |
 
 ---
@@ -106,7 +105,7 @@ The client connects to `127.0.0.1:5000` by default. Assets are served over HTTP 
 | Left click | Break block |
 | Right click | Place block |
 | `1` – `9` | Select hotbar slot |
-| `E` | Toggle inventory (bound by a Lua mod, not the engine) |
+| `E` | Toggle inventory (bound by a TS mod, not the engine) |
 
 Keybinds are a first-class, server-driven concept: mods register them with an id, a default key, a description, and a category, and clients may remap them locally.
 
@@ -114,34 +113,9 @@ Keybinds are a first-class, server-driven concept: mods register them with an id
 
 ## Modding
 
-Mods live in `mods/` and are hot-reloaded — edit a file and the server picks up the new version on the next tick. A Lua mod that fails to load is skipped with a log line; a TypeScript mod that fails to recompile keeps its last good build. A bug in one mod never takes the server down.
+Mods live in `mods/` and are hot-reloaded — edit a file and the server picks up the new version on the next tick. A TypeScript mod that fails to recompile keeps its last good build. A bug in one mod never takes the server down.
 
 Two backends run side by side, and both push the same request shape through the same translator:
-
-### Lua — `mods/**/*.lua`
-
-Event-driven, dynamic, and the fastest way to change gameplay. The server exposes an explicit `api.*` surface; a mod never touches the ECS directly.
-
-```lua
-api.on("player_join", function(ev)
-    api.register_keybind({
-        player_id = ev.player_id,
-        id = "inv:toggle",
-        key = "KeyE",
-        description = "Toggle Inventory",
-        category = "Inventory",
-    })
-end)
-
-api.on("keybind", function(ev)
-    if ev.id == "inv:toggle" and ev.pressed then
-        local xml = api.render_xml("inventory", inv_data(ev.player_id))
-        api.send(ev.player_id, "ui_show", "inv", xml)
-    end
-end)
-```
-
-Highlights: `api.on(...)` / `api.on_tick(...)`, `api.send` / `api.broadcast` / `api.broadcast_action`, `api.set_block` / `api.get_block`, `api.get_player_pos`, `api.get_inventory`, `api.register_keybind`, and `api.render_xml` for templated UI.
 
 ### TypeScript — `mods/**/*.ts`
 
@@ -232,7 +206,6 @@ Full documentation lives in **[`documentation/`](documentation/)** — start wit
 | [`documentation/entities-and-animation.md`](documentation/entities-and-animation.md) | The entity registry, entity kinds, animation. |
 | [`documentation/scripting/typescript-modding.md`](documentation/scripting/typescript-modding.md) | **Writing a TypeScript mod** — the language subset, the host API, typed ECS queries. |
 | [`documentation/scripting/typescript-runtime.md`](documentation/scripting/typescript-runtime.md) | **How the TypeScript runtime works** — the compiler pipeline, the sandbox, the DWARF type database. |
-| [`documentation/lua-modding.md`](documentation/lua-modding.md) | The Lua `api.*` surface and the event list. |
 | [`documentation/ui/xml-ui.md`](documentation/ui/xml-ui.md) | **Writing an XML UI** — the tag vocabulary, the template language, actions. |
 | [`documentation/ui/xml-ui-internals.md`](documentation/ui/xml-ui-internals.md) | **How the XML UI works** — the server renderer, the client parser, the round trip. |
 | [`documentation/assets.md`](documentation/assets.md) | Asset delivery, the `.pak` format, caching, hot reload. |
@@ -255,7 +228,7 @@ exsolis/
 │   ├── tesjit/      Statically-typed TypeScript → Cranelift JIT
 │   ├── tesjit-dwarf/DWARF → type layout database (types.tdb)
 │   └── tesjit-schema/  Shared schema for the type database
-├── mods/            Lua and TypeScript mods (hot-reloaded)
+├── mods/            TypeScript mods (hot-reloaded)
 ├── assets/          Textures, models, UI XML templates
 ├── examples/        Standalone mod packages
 └── documentation/   Guides, references and design plans
@@ -264,5 +237,5 @@ exsolis/
 ---
 
 <div align="center">
-<em>Built with Bevy ECS, Vulkano, Cranelift, mlua, and a lot of stubbornness.</em>
+<em>Built with Bevy ECS, Vulkano, Cranelift, and a lot of stubbornness.</em>
 </div>

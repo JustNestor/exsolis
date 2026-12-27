@@ -1,26 +1,22 @@
-# TypeScript mod backend
+# TypeScript scripting backend
 
-`server/src/ts_backend.rs` runs `mods/**/*.ts` next to the Lua mods
-(`mods/**/*.lua`). Both are live at the same time: Lua keeps its directory and
-its behaviour, TS gets its own plugin, and both push the same
-`ScriptRequest` shape through the same translator (`scripting::apply_script_requests`).
+`server/src/ts_backend.rs` runs `mods/**/*.ts` through `tesjit` as the project's only mod runtime.
 
-## Pipeline per tick
+## How it runs
 
-1. `ts_reload_system` recompiles mods whose source changed (a failing mod keeps
-   its last good build)
-2. `ts_tick_system` (exclusive `fn(&mut World)`) snapshots player positions,
-   registers the packed row buffer with every mod, installs the pull context
-3. each mod's exported `on_tick` runs: fuel armed per call, traps logged
-4. row edits are written back into the ECS (`apply_player_positions`)
-5. `ts_drain_system` applies queued requests through the shared Lua translator
+1. `scan_mods` finds `*.ts` files under `EXSOLIS_MODS_DIR` (default `mods/`).
+2. Each mod is compiled to native code and cached as `*.ts.native`.
+3. `on_tick` / event handlers (`on_<event>`) are called by export name.
+4. Host calls queue `ScriptRequest`s; `ts_drain_system` applies them through the shared `script_api` translator.
 
-## Safety
+## Guards
 
-- fuel kills runaway loops/recursion, traps return instead of unwinding
-- rows are host memory behind bounds-checked accessors; a mod never holds a
-  `&mut` component across a call
-- region ids are per module and start at 1, so "no region" (0) is unambiguous
-- layout cross-check: `check_row_layout(db)` compares `PlayerRow` against the
-  `glam::Vec3` offsets exported by `just export-types`, so a drift on the Rust
-  side is an error rather than a silent misread
+- Fuel budget per handler call (spin loops trap).
+- Bounds-checked array/string access.
+- Trap -> logged, mod disabled for the tick; server keeps running.
+- Recompile failure keeps the last good build.
+
+## Current scope
+
+- Typed primitives, arrays, strings, host calls, and ECS/row query helpers.
+- Hot reload by file mtime.

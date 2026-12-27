@@ -63,7 +63,7 @@
 │ client  (бінарі exsolis)    │ ────────────────────────▶│ server (exsolis_server_bin) │
 │  Vulkano task-graph рендер  │   ClientMessage/         │  Bevy ECS, авторитетний світ│
 │  glTF + анімації            │ ◀────────────────────────│  чанки, сутності, інвентар  │
-│  SDUI (парсинг XML)         │   ServerMessage          │  Lua (mlua) + TS (tesjit)   │
+│  SDUI (парсинг XML)         │   ServerMessage          │  TS (tesjit)                │
 │  asset-кеш ~/.exso/         │                          └──────┬──────────────────────┘
 └──────────────┬──────────────┘                                 │ HTTP :5001 (Axum)
                │ HTTP delta (.pak)                              ▼
@@ -86,13 +86,12 @@
 | Крейт | Бінарі / роль | Ключова залежність |
 |---|---|---|
 | `common/` (`exsolis_common`) | бібліотека: протокол, блоки, чанки, інвентар | serde, bincode, bevy_ecs/reflect |
-| `server/` (`exsolis_server_bin`) | авторитетна симуляція, порт UDP 5000 / HTTP 5001 | bevy_ecs, mlua (LuaJIT), axum, tesjit, tesjit-dwarf, fastpak |
+| `server/` (`exsolis_server_bin`) | авторитетна симуляція, порт UDP 5000 / HTTP 5001 | bevy_ecs, axum, tesjit, tesjit-dwarf, fastpak |
 | `client/` (`exsolis`) | вікно, Vulkan-рендер, glTF, SDUI | vulkano (git), vulkano-taskgraph, naga, gltf 0.16, winit |
 | `crates/fastpak` | mmap-архів `.pak` з O(1) доступом | zrip (zstd), xxh3-64 хеші (`crates/fastpak/src/lib.rs:1-24`) |
 | `crates/tesjit` | TS → Cranelift JIT, пісочниця, діагностика | cranelift, swc-подібний парсер в `check.rs`/`hir.rs` |
 | `crates/tesjit-dwarf` | DWARF → `types.tdb` (реальні лейаути Rust-структур) | gimli/object; фічі в `crates/tesjit-dwarf/Cargo.toml` |
 | `crates/tesjit-schema` | derive-макрос `TsSchema` для TS-компонентів | прок-макрос, використовується в `server/src/ts_backend.rs` |
-| `crates/lua-bench-{luajit,luau,lua54}`, `crates/bms-bench` 🧪 | ізольовані Lua-бенчі | **поза воркспейсом** (`Cargo.toml:7`) |
 
 Фічі: `server`: `standalone` (mimalloc), `advanced_worldgen` (opensimplex2) —
 `server/Cargo.toml:64-67`; `client`: `tracy` (`tracing-tracy`) — `client/Cargo.toml:75-76`.
@@ -472,7 +471,7 @@
 
 ## 15. Скриптинг: Lua
 
-✅ (`server/src/scripting.rs`, 1974 рядки; mlua + LuaJIT vendored, `Cargo.toml:49`).
+✅ (TS backend: `server/src/ts_backend.rs`; shared script API: `server/src/script_api.rs`).
 
 ### Події (`api.on(event, fn)`, `server/src/scripting.rs:440-458`)
 
@@ -610,7 +609,6 @@
   на 10k сутностей `x += v*dt` (`justfile:18-44`, `README.md:211-218`).
 - `crates/tesjit/benches/`: `scripting.rs`, `ecs_spike.rs`, `query_showcase.rs`,
   `bevy_app_tick.rs`; `crates/tesjit/bench/fixtures/`: fib на C/Java/Lua/Rust/TS.
-- `crates/{lua-bench-*,bms-bench}` — ізольовані раннери (кожен лінкує свою Lua).
 - `just export-types` — DWARF-експорт `types.tdb` (`justfile:9-13`).
 - `tools/glb2bb.py`, `tools/bb_anim.py` — офлайн конвертери glTF↔Blockbench.
 - `crates/tesjit-dwarf/examples/dump.rs` — утиліта дампу типів.
@@ -834,13 +832,6 @@ F5 — dev UI-reload (opt-in). Дивіться §6, §7, §14.
 | `crates/tesjit-dwarf/tests/export.rs` | 256 | 2 | Golden tests: compile a small Rust fixture with debug info, export its |
 | `crates/tesjit-dwarf/tests/schema.rs` | 186 | 8 | Schema unit tests: round-trip through the on-disk format, aliasing and |
 | `crates/tesjit-schema/src/lib.rs` | 84 | 0 | use proc_macro::TokenStream; |
-| `crates/lua-bench-luajit/src/lib.rs` | 90 | 0 | Identical workload for every Lua backend crate: a recursive `fibonacci` |
-| `crates/lua-bench-luajit/src/main.rs` | 53 | 0 | Timing runner: prints one JSON doc to stdout. |
-| `crates/lua-bench-luau/src/lib.rs` | 90 | 0 | Identical workload for every Lua backend crate: a recursive `fibonacci` |
-| `crates/lua-bench-luau/src/main.rs` | 53 | 0 | Timing runner: prints one JSON doc to stdout. |
-| `crates/lua-bench-lua54/src/lib.rs` | 90 | 0 | Identical workload for every Lua backend crate: a recursive `fibonacci` |
-| `crates/lua-bench-lua54/src/main.rs` | 53 | 0 | Timing runner: prints one JSON doc to stdout. |
-| `crates/bms-bench/src/main.rs` | 246 | 0 | Focused comparison: native Bevy query vs BMS-driven `world.query` from a |
 
 ## Додаток B: Bevy-плагіни та системи — повний реєстр
 

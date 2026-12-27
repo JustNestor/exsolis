@@ -274,6 +274,5 @@ There is never a silent miscompile: anything the compiler cannot lower is a comp
 ## Where to go next
 
 - [TypeScript runtime — how it works](../scripting/typescript-runtime.md)
-- [Lua modding](../lua-modding.md)
 - [XML UI](../ui/xml-ui.md)
 - The design background lives in [plans/SCRIPTING_ECS_MODS_PLAN.md](../plans/SCRIPTING_ECS_MODS_PLAN.md).

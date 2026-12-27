@@ -49,7 +49,7 @@ pub enum DataValue {
 }
 ```
 
-`data_from_lua` converts an `mlua::Value`. The interesting rule is in `table_from_lua`:
+`data_from_json`/`data_to_json` convert SDUI state values. The interesting rule is in table conversion:
 
 ```rust
 // Array if keys are exactly 1..n (Lua sequence).

@@ -47,7 +47,7 @@ The server is a Bevy app with a headless plugin set (`bevy_app`, `bevy_ecs`, `be
 | `interaction` | Server-authoritative place/break, reach checks, hotbar selection. |
 | `movement` | Applies player input and broadcasts position. |
 | `creative` | Creative-tab give and inventory sync. |
-| `scripting` | The Lua bridge (one long-lived VM, event dispatch, request drain). |
+| `script_api` | Shared mod request/translator (ScriptRequest drain, world/block helpers). |
 | `ts_backend` / `ts_ecs` | The TypeScript JIT backend and its typed ECS layer. |
 | `ui` | Server-side UI screens and the UI template renderer. |
 | `assets` | The asset catalog, the Axum HTTP service, and hot reload. |
@@ -87,7 +87,7 @@ The client is a Bevy app with the **full** plugin set, but it does **not** use B
               │        │            ChunkWorld, entities,    │
               │        │            inventories (authority)  │
               │        │                    │                │
-              │        │            scripting ──▶ Lua / TS  │
+              │        │            ts_backend ──▶ TS mods │
               │        │                    │                │
               └────────┼────────────────────┼────────────────┘
                        │                    │
@@ -130,5 +130,5 @@ These are the invariants the whole codebase leans on:
 | See how a packet becomes a world change | `server/src/events.rs` → `server/src/interaction.rs` |
 | Understand chunk streaming | `server/src/chunks.rs` |
 | Understand the renderer | `client/src/render/gpu.rs`, `client/src/render/meshing.rs` |
-| Write a mod | [TypeScript modding](scripting/typescript-modding.md) or [Lua modding](lua-modding.md) |
+| Write a mod | [TypeScript modding](scripting/typescript-modding.md) |
 | Understand the JIT | [TypeScript runtime](scripting/typescript-runtime.md) |
