@@ -98,6 +98,12 @@ pub struct PlayerMap {
 }
 pub fn connection_config() -> ConnectionConfig {
     let mut config = ConnectionConfig::default();
+    // Renet's default budget (60_000 bytes/update) assumes ~60 Hz transport
+    // updates; this server ticks transport at 20 TPS, capping throughput at
+    // ~1.2 MB/s — a 285 KB UiMount took ~200 ms (5 ticks) on localhost.
+    // 300_000 lets one tick carry a full mount/chunk burst; the client side
+    // keeps the default (its send direction is small packets only).
+    config.available_bytes_per_tick = 300_000;
 
     for channel in config
         .server_channels_config
