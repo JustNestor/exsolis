@@ -4669,7 +4669,7 @@ mod tests {
                 .unwrap()
                 .drain(..)
                 .filter_map(|r| match r {
-                    crate::scripting::ScriptRequest::UiMount { id, .. } => Some(id),
+                    ScriptRequest::UiMount { id, .. } => Some(id),
                     _ => None,
                 })
                 .collect()

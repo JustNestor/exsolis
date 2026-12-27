@@ -5,11 +5,21 @@ use exsolis_common::{UiPatchOp, UiValue};
 
 use super::parse::{VirtualWindowMeta, WidgetDef, WidgetKind};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WindowCacheKey {
+    total: usize,
+    start: usize,
+    end: usize,
+    item_h_bits: u32,
+    overscan: usize,
+}
+
 #[derive(Clone, Debug)]
 struct VForCacheEntry {
     spec: String,
     key_expr: String,
     list: UiValue,
+    window: Option<WindowCacheKey>,
     nodes: Vec<WidgetDef>,
 }
 
@@ -23,6 +33,8 @@ pub struct VirtualWindowHint {
 pub struct EvalStats {
     pub windowed_vfor_nodes_materialized: usize,
     pub windowed_vfor_total_items: usize,
+    pub windowed_vfor_cache_hits: usize,
+    pub windowed_vfor_cache_misses: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +52,21 @@ pub struct ScreenRuntime {
     /// Per-container scroll/viewport hints for windowed virtual v-for eval.
     /// Keyed by evaluated runtime path of the virtualized scroll container.
     pub virtual_window_hints: HashMap<String, VirtualWindowHint>,
+    /// Static dependency index (template eval path -> external state refs).
+    dep_index: HashMap<String, TemplateDepNode>,
+    dep_index_ready: bool,
+    /// Stats from the last evaluation (full or partial).
+    pub last_eval_stats: EvalStats,
+    pub last_eval_full: bool,
+    pub last_eval_dirty_count: usize,
+    pub last_dirty_template_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PatchEvalPlan {
+    pub dirty_template_paths: Vec<String>,
+    /// Human-readable reason for logs/tests.
+    pub reason: &'static str,
 }
 
 impl ScreenRuntime {
@@ -52,11 +79,245 @@ impl ScreenRuntime {
             entities: HashMap::new(),
             vfor_cache: HashMap::new(),
             virtual_window_hints: HashMap::new(),
+            dep_index: HashMap::new(),
+            dep_index_ready: false,
+            last_eval_stats: EvalStats::default(),
+            last_eval_full: true,
+            last_eval_dirty_count: 0,
+            last_dirty_template_paths: Vec::new(),
         }
     }
 
     pub fn set_virtual_window_hint(&mut self, container_key: String, hint: VirtualWindowHint) {
         self.virtual_window_hints.insert(container_key, hint);
+    }
+
+    fn ensure_dep_index(&mut self) {
+        if self.dep_index_ready {
+            return;
+        }
+        self.dep_index.clear();
+        build_dep_index(&self.template, "root", None, &mut self.dep_index);
+        self.dep_index_ready = true;
+    }
+
+    /// Plans a patch-driven evaluation. Returns None when full evaluation is required.
+    pub fn plan_patch_eval(&mut self, patches: &[UiPatchOp]) -> Option<PatchEvalPlan> {
+        self.ensure_dep_index();
+        if patches.is_empty() {
+            return Some(PatchEvalPlan {
+                dirty_template_paths: Vec::new(),
+                reason: "noop",
+            });
+        }
+        let mut changed_paths: Vec<String> = Vec::new();
+        for p in patches {
+            match p {
+                UiPatchOp::Set { path, .. } | UiPatchOp::Remove { path } => {
+                    if path.trim().is_empty() {
+                        return None; // ambiguous root mutation
+                    }
+                    changed_paths.push(path.clone());
+                }
+                UiPatchOp::Replace { .. } => return None,
+                _ => return None, // unknown/forward-compat => safe full fallback
+            }
+        }
+
+        let mut dirty: Vec<String> = Vec::new();
+        for (tpl_path, info) in &self.dep_index {
+            if info.unknown {
+                // Unknown dep: only force full if it is not under a v-for scope we can
+                // still reason about by ancestor. Keep conservative.
+                // We can treat it as dirty; ancestor lifting may select a safe root.
+                if template_path_is_relevant_for_dirty(tpl_path) {
+                    dirty.push(tpl_path.clone());
+                }
+                continue;
+            }
+            let mut hit = false;
+            for dep in &info.own_refs {
+                for changed in &changed_paths {
+                    if dep_overlaps_patch(dep, changed) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if hit {
+                    break;
+                }
+            }
+            if hit {
+                dirty.push(tpl_path.clone());
+            }
+        }
+
+        if dirty.is_empty() {
+            return Some(PatchEvalPlan {
+                dirty_template_paths: Vec::new(),
+                reason: "deps_clean",
+            });
+        }
+
+        // Lift dirty nodes to re-evaluable roots:
+        // - cannot re-eval inside a v-for scope (needs loop locals)
+        // - lift to nearest ancestor that is not in v-for scope
+        // - collapse to highest ancestors
+        let mut roots: Vec<String> = Vec::new();
+        for p in dirty {
+            let Some(root) = lift_to_safe_eval_root(&self.dep_index, &p) else {
+                return None;
+            };
+            if !roots.iter().any(|r| r == &root) {
+                roots.push(root);
+            }
+        }
+        // collapse descendants when ancestor is present
+        roots.sort();
+        let mut collapsed: Vec<String> = Vec::new();
+        for r in roots {
+            if collapsed.iter().any(|a| path_is_ancestor_template(a, &r)) {
+                continue;
+            }
+            collapsed.push(r);
+        }
+        // Never partial-eval the whole root; that's just full eval with extra steps.
+        if collapsed.iter().any(|r| r == "root") {
+            return None;
+        }
+        Some(PatchEvalPlan {
+            dirty_template_paths: collapsed,
+            reason: "dirty_subtree",
+        })
+    }
+
+    fn template_node_by_path(&self, path: &str) -> Option<&WidgetDef> {
+        fn walk<'a>(node: &'a WidgetDef, cur: &str, target: &str) -> Option<&'a WidgetDef> {
+            if cur == target {
+                return Some(node);
+            }
+            if !target.starts_with(cur) {
+                return None;
+            }
+            for (i, child) in node.children.iter().enumerate() {
+                let child_path = format!("{cur}/{i}");
+                if target == child_path || target.starts_with(&(child_path.clone() + "/")) {
+                    return walk(child, &child_path, target);
+                }
+            }
+            None
+        }
+        walk(&self.template, "root", path)
+    }
+
+    fn eval_template_node(
+        &mut self,
+        template_path: &str,
+        next_cache: &mut HashMap<String, VForCacheEntry>,
+        stats: &mut EvalStats,
+    ) -> Result<Vec<WidgetDef>, String> {
+        let node = self
+            .template_node_by_path(template_path)
+            .ok_or_else(|| format!("missing template node at {template_path}"))?
+            .clone();
+        let mut ctx = EvalCtx {
+            root: &self.state,
+            locals: Vec::new(),
+        };
+        eval_node(
+            &node,
+            &mut ctx,
+            template_path,
+            &self.vfor_cache,
+            next_cache,
+            &self.virtual_window_hints,
+            stats,
+        )
+    }
+
+    pub fn evaluate_patch(
+        &mut self,
+        patches: &[UiPatchOp],
+    ) -> Result<(WidgetDef, &'static str, bool), String> {
+        let plan = self.plan_patch_eval(patches);
+        let Some(plan) = plan else {
+            let root = self.evaluate()?;
+            return Ok((root, "full_fallback", true));
+        };
+        if plan.dirty_template_paths.is_empty() {
+            // State already patched by caller; eval tree unchanged.
+            let root = self
+                .eval_root
+                .clone()
+                .ok_or_else(|| "patch no-op without eval root".to_owned())?;
+            self.last_eval_full = false;
+            self.last_eval_dirty_count = 0;
+            self.last_dirty_template_paths.clear();
+            tracing::debug!(
+                target: "ui.perf",
+                elapsed_ms = 0.0f64,
+                nodes = count_widget_nodes(&root),
+                vfor_cache_entries = self.vfor_cache.len(),
+                windowed_vfor_nodes_materialized = self.last_eval_stats.windowed_vfor_nodes_materialized,
+                windowed_vfor_total_items = self.last_eval_stats.windowed_vfor_total_items,
+                windowed_vfor_cache_hits = self.last_eval_stats.windowed_vfor_cache_hits,
+                windowed_vfor_cache_misses = self.last_eval_stats.windowed_vfor_cache_misses,
+                full_eval = false,
+                dirty_paths = 0usize,
+                reason = plan.reason,
+                at_ms = exsolis_common::epoch_ms(),
+                "ui evaluate skipped (patch deps clean)"
+            );
+            return Ok((root, plan.reason, false));
+        }
+
+        let Some(old_root) = self.eval_root.clone() else {
+            let root = self.evaluate()?;
+            return Ok((root, "full_no_prev", true));
+        };
+
+        let _span = tracing::debug_span!("ui.evaluate_patch").entered();
+        let started = Instant::now();
+        // Preserve untouched cache entries; dirty paths overwrite.
+        let mut next_cache = self.vfor_cache.clone();
+        for dirty in &plan.dirty_template_paths {
+            // Drop stale cache entries under dirty subtree so removed v-for paths don't linger.
+            let prefix = format!("{dirty}/");
+            next_cache.retain(|k, _| k != dirty && !k.starts_with(&prefix));
+        }
+        let mut stats = EvalStats::default();
+        // Keep previous window stats as baseline? No, set fresh for this eval.
+        let mut new_root = old_root;
+        for dirty in &plan.dirty_template_paths {
+            let replacement = self.eval_template_node(dirty, &mut next_cache, &mut stats)?;
+            if !splice_eval_subtree(&mut new_root, dirty, replacement) {
+                // Structural mismatch => safe full fallback.
+                let root = self.evaluate()?;
+                return Ok((root, "full_splice_fallback", true));
+            }
+        }
+        self.vfor_cache = next_cache;
+        self.last_eval_stats = stats;
+        self.last_eval_full = false;
+        self.last_eval_dirty_count = plan.dirty_template_paths.len();
+        self.last_dirty_template_paths = plan.dirty_template_paths.clone();
+        self.eval_root = Some(new_root.clone());
+        tracing::debug!(
+            target: "ui.perf",
+            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+            nodes = count_widget_nodes(&new_root),
+            vfor_cache_entries = self.vfor_cache.len(),
+            windowed_vfor_nodes_materialized = stats.windowed_vfor_nodes_materialized,
+            windowed_vfor_total_items = stats.windowed_vfor_total_items,
+            windowed_vfor_cache_hits = stats.windowed_vfor_cache_hits,
+            windowed_vfor_cache_misses = stats.windowed_vfor_cache_misses,
+            full_eval = false,
+            dirty_paths = plan.dirty_template_paths.len(),
+            reason = plan.reason,
+            at_ms = exsolis_common::epoch_ms(),
+            "ui evaluate (partial patch)"
+        );
+        Ok((new_root, plan.reason, false))
     }
 
     pub fn evaluate(&mut self) -> Result<WidgetDef, String> {
@@ -82,6 +343,11 @@ impl ScreenRuntime {
             .into_iter()
             .next()
             .ok_or_else(|| "template root evaluated to nothing".to_owned())?;
+        self.last_eval_stats = stats;
+        self.last_eval_full = true;
+        self.last_eval_dirty_count = 0;
+        self.last_dirty_template_paths.clear();
+        self.eval_root = Some(root.clone());
         tracing::debug!(
             target: "ui.perf",
             elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
@@ -89,6 +355,11 @@ impl ScreenRuntime {
             vfor_cache_entries = self.vfor_cache.len(),
             windowed_vfor_nodes_materialized = stats.windowed_vfor_nodes_materialized,
             windowed_vfor_total_items = stats.windowed_vfor_total_items,
+            windowed_vfor_cache_hits = stats.windowed_vfor_cache_hits,
+            windowed_vfor_cache_misses = stats.windowed_vfor_cache_misses,
+            full_eval = true,
+            dirty_paths = 0usize,
+            reason = "full",
             at_ms = exsolis_common::epoch_ms(),
             "ui evaluate"
         );
@@ -290,7 +561,7 @@ fn eval_node(
         // re-expanding large static/virtualized lists on unrelated patch updates.
         if !template_has_external_refs(node, var) {
             if let Some(prev) = vfor_cache.get(path) {
-                if prev.spec == *spec && prev.key_expr == key_expr && prev.list == list {
+                if prev.window.is_none() && prev.spec == *spec && prev.key_expr == key_expr && prev.list == list {
                     let nodes = prev.nodes.clone();
                     next_cache.insert(
                         path.to_owned(),
@@ -298,6 +569,7 @@ fn eval_node(
                             spec: spec.clone(),
                             key_expr,
                             list,
+                            window: None,
                             nodes: nodes.clone(),
                         },
                     );
@@ -346,12 +618,23 @@ fn eval_node(
                 spec: spec.clone(),
                 key_expr,
                 list,
+                window: None,
                 nodes: out.clone(),
             },
         );
         return Ok(out);
     }
     eval_one_no_for(node, ctx, path, vfor_cache, next_cache, window_hints, stats)
+}
+
+fn window_cache_key(total: usize, start: usize, end: usize, item_h: f32, overscan: usize) -> WindowCacheKey {
+    WindowCacheKey {
+        total,
+        start,
+        end,
+        item_h_bits: item_h.to_bits(),
+        overscan,
+    }
 }
 
 fn eval_windowed_vfor(
@@ -362,6 +645,8 @@ fn eval_windowed_vfor(
     container_path: &str,
     item_h: f32,
     overscan: usize,
+    vfor_cache: &HashMap<String, VForCacheEntry>,
+    next_cache: &mut HashMap<String, VForCacheEntry>,
     window_hints: &HashMap<String, VirtualWindowHint>,
     stats: &mut EvalStats,
 ) -> Result<(Vec<WidgetDef>, VirtualWindowMeta), String> {
@@ -393,6 +678,44 @@ fn eval_windowed_vfor(
     let start = start.min(total);
     let end = end.min(total).max(start);
 
+    let wkey = window_cache_key(total, start, end, item_h, overscan);
+    // Window-aware cache: safe to reuse when the window/list/template identity is
+    // unchanged and the v-for body has no external (non-loop-local) refs.
+    // This keeps correctness conservative while avoiding full window rebuilds on
+    // unrelated UiPatch updates (e.g. hotbar selected/held_item changes).
+    if !template_has_external_refs(node, var) {
+        if let Some(prev) = vfor_cache.get(path) {
+            if prev.spec == *spec
+                && prev.key_expr == key_expr
+                && prev.window.as_ref() == Some(&wkey)
+                && prev.list.as_array() == Some(items)
+            {
+                let nodes = prev.nodes.clone();
+                next_cache.insert(
+                    path.to_owned(),
+                    VForCacheEntry {
+                        spec: spec.clone(),
+                        key_expr,
+                        list: prev.list.clone(),
+                        window: Some(wkey),
+                        nodes: nodes.clone(),
+                    },
+                );
+                stats.windowed_vfor_cache_hits += 1;
+                stats.windowed_vfor_nodes_materialized += nodes.len();
+                stats.windowed_vfor_total_items += total;
+                return Ok((
+                    nodes,
+                    VirtualWindowMeta {
+                        total_count: total,
+                        window_start: start,
+                        window_end: end,
+                    },
+                ));
+            }
+        }
+    }
+
     let mut out = Vec::new();
     let base_locals = ctx.locals.clone();
     // Slice before iterating: `Iterator::skip(start)` still walks every entry
@@ -422,8 +745,8 @@ fn eval_windowed_vfor(
             &mut item_ctx,
             &child_path,
             true,
-            vfor_cache_unused(),
-            &mut HashMap::new(),
+            vfor_cache,
+            next_cache,
             window_hints,
             stats,
         )?;
@@ -431,8 +754,25 @@ fn eval_windowed_vfor(
         out.push(concrete);
     }
 
+    stats.windowed_vfor_cache_misses += 1;
     stats.windowed_vfor_nodes_materialized += out.len();
     stats.windowed_vfor_total_items += total;
+    // Cache only when body has no external refs (same guard as non-windowed v-for).
+    if !template_has_external_refs(node, var) {
+        // Store the full list value for identity/change guard (consistent with
+        // non-windowed v-for cache). The window key prevents stale-window reuse.
+        let list_value = ctx.resolve(list_path);
+        next_cache.insert(
+            path.to_owned(),
+            VForCacheEntry {
+                spec: spec.clone(),
+                key_expr,
+                list: list_value,
+                window: Some(wkey),
+                nodes: out.clone(),
+            },
+        );
+    }
 
     Ok((
         out,
@@ -444,12 +784,6 @@ fn eval_windowed_vfor(
     ))
 }
 
-fn vfor_cache_unused() -> &'static HashMap<String, VForCacheEntry> {
-    // Windowed virtual v-for bypasses cache in MVP: window is small and
-    // window-aware caching is not worth stale-window risk.
-    static EMPTY: std::sync::OnceLock<HashMap<String, VForCacheEntry>> = std::sync::OnceLock::new();
-    EMPTY.get_or_init(HashMap::new)
-}
 
 fn eval_one_no_for(
     node: &WidgetDef,
@@ -511,6 +845,8 @@ fn eval_one(
                     path,
                     item_h,
                     overscan,
+                    vfor_cache,
+                    next_cache,
                     window_hints,
                     stats,
                 )?;
@@ -602,6 +938,175 @@ fn template_has_external_refs(node: &WidgetDef, loop_var: &str) -> bool {
         }
     }
     false
+}
+
+
+fn collect_expr_ref(expr: &str, locals: &[&str], out: &mut Vec<String>) {
+    let expr = expr.trim();
+    if expr.is_empty() {
+        return;
+    }
+    let first = expr.split('.').next().unwrap_or("");
+    if !locals.iter().any(|l| *l == first) {
+        out.push(expr.to_owned());
+    }
+}
+
+fn collect_template_string_refs(s: &str, locals: &[&str], out: &mut Vec<String>) {
+    let mut rest = s;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            // malformed template: treat as wildcard dependency
+            out.push("*".to_owned());
+            return;
+        };
+        let expr = after[..end].trim();
+        collect_expr_ref(expr, locals, out);
+        rest = &after[end + 2..];
+    }
+}
+
+fn collect_node_own_refs(node: &WidgetDef, loop_var: Option<&str>, out: &mut Vec<String>) {
+    let mut locals: Vec<&str> = Vec::new();
+    if let Some(v) = loop_var {
+        locals.push(v);
+    }
+    if let Some(cond) = &node.v_if {
+        collect_expr_ref(cond, &locals, out);
+    }
+    if let Some(spec) = &node.v_for {
+        if let Ok((_var, list_path)) = parse_v_for(spec) {
+            collect_expr_ref(list_path, &locals, out);
+        } else {
+            out.push("*".to_owned());
+        }
+    }
+    if let Some(key_expr) = &node.key_expr {
+        collect_expr_ref(key_expr, &locals, out);
+    }
+    for v in node.attrs.values() {
+        collect_template_string_refs(v, &locals, out);
+    }
+    for v in [&node.id, &node.data, &node.src, &node.alt, &node.text]
+        .into_iter()
+        .flatten()
+    {
+        collect_template_string_refs(v, &locals, out);
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct TemplateDepNode {
+    /// External state refs used by this template node itself (not children).
+    own_refs: Vec<String>,
+    /// Whether this node's own eval can depend on unknown/external factors.
+    /// (Malformed expressions etc.)
+    unknown: bool,
+    /// True if this template node is a v-for (expands to multiple nodes).
+    is_vfor: bool,
+    /// True if this node is inside a v-for scope (has loop var in scope).
+    in_vfor_scope: bool,
+}
+
+fn template_path_is_relevant_for_dirty(_tpl_path: &str) -> bool {
+    true
+}
+
+fn path_is_ancestor_template(a: &str, b: &str) -> bool {
+    if a == b {
+        return false;
+    }
+    b.strip_prefix(a).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn lift_to_safe_eval_root(dep_index: &HashMap<String, TemplateDepNode>, path: &str) -> Option<String> {
+    let mut cur = path.to_owned();
+    loop {
+        let info = dep_index.get(&cur)?;
+        if !info.in_vfor_scope {
+            return Some(cur);
+        }
+        // inside v-for scope: lift to parent
+        let (parent, _) = cur.rsplit_once('/')?;
+        cur = parent.to_owned();
+    }
+}
+
+fn build_dep_index(
+    node: &WidgetDef,
+    path: &str,
+    loop_var: Option<&str>,
+    out: &mut HashMap<String, TemplateDepNode>,
+) {
+    let mut own_refs = Vec::new();
+    collect_node_own_refs(node, loop_var, &mut own_refs);
+    let unknown = own_refs.iter().any(|r| r == "*");
+    out.insert(
+        path.to_owned(),
+        TemplateDepNode {
+            own_refs,
+            unknown,
+            is_vfor: node.v_for.is_some(),
+            in_vfor_scope: loop_var.is_some(),
+        },
+    );
+
+    if let Some(spec) = &node.v_for {
+        // Children of a v-for body are evaluated under loop scope.
+        if let Ok((var, _)) = parse_v_for(spec) {
+            for (i, child) in node.children.iter().enumerate() {
+                let child_path = format!("{path}/{i}");
+                build_dep_index(child, &child_path, Some(var), out);
+            }
+        } else {
+            // malformed: mark children unknown by walking with wildcard marker
+            for (i, child) in node.children.iter().enumerate() {
+                let child_path = format!("{path}/{i}");
+                build_dep_index(child, &child_path, loop_var, out);
+                if let Some(e) = out.get_mut(&child_path) {
+                    e.unknown = true;
+                    e.own_refs.push("*".to_owned());
+                }
+            }
+        }
+        return;
+    }
+
+    for (i, child) in node.children.iter().enumerate() {
+        let child_path = format!("{path}/{i}");
+        // Nested v-for introduces its own scope; if current node is already in scope
+        // keep that scope for non-vfor children, but vfor child will handle itself.
+        if child.v_for.is_some() {
+            build_dep_index(child, &child_path, loop_var, out);
+        } else {
+            build_dep_index(child, &child_path, loop_var, out);
+        }
+    }
+}
+
+fn path_overlaps(a: &str, b: &str) -> bool {
+    // True if same path or one is ancestor/prefix of the other.
+    if a == b {
+        return true;
+    }
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if !long.starts_with(short) {
+        return false;
+    }
+    matches!(long.as_bytes().get(short.len()), Some(b'.') | Some(b'['))
+}
+
+fn dep_overlaps_patch(dep: &str, patch_path: &str) -> bool {
+    let dep = dep.trim();
+    let patch_path = patch_path.trim();
+    if dep.is_empty() || patch_path.is_empty() {
+        return true;
+    }
+    if dep == "*" {
+        return true;
+    }
+    path_overlaps(dep, patch_path)
 }
 
 fn template_node_has_external_ref_no_vfor(node: &WidgetDef, locals: &[&str]) -> bool {
@@ -700,6 +1205,79 @@ fn parse_v_for(spec: &str) -> Result<(&str, &str), String> {
         return Err(format!("invalid v-for `{spec}`"));
     }
     Ok((var, list))
+}
+
+fn runtime_key_belongs_to_template_path(runtime_key: &str, template_path: &str) -> bool {
+    if runtime_key == template_path {
+        return true;
+    }
+    runtime_key
+        .strip_prefix(template_path)
+        .is_some_and(|rest| rest.starts_with('['))
+}
+
+fn splice_eval_subtree(root: &mut WidgetDef, template_path: &str, replacement: Vec<WidgetDef>) -> bool {
+    let Some((parent_path, child_idx_str)) = template_path.rsplit_once('/') else {
+        // root replacement
+        if template_path == "root" {
+            if let Some(n) = replacement.into_iter().next() {
+                *root = n;
+                return true;
+            }
+        }
+        return false;
+    };
+    let Ok(_child_idx) = child_idx_str.parse::<usize>() else {
+        return false;
+    };
+
+    fn find_mut<'a>(node: &'a mut WidgetDef, target: &str) -> Option<&'a mut WidgetDef> {
+        if node.runtime_key.as_deref() == Some(target) {
+            return Some(node);
+        }
+        for child in &mut node.children {
+            if let Some(found) = find_mut(child, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    let Some(parent) = find_mut(root, parent_path) else {
+        return false;
+    };
+
+    // Find contiguous range in parent's evaluated children belonging to this template path.
+    let mut start: Option<usize> = None;
+    let mut end: usize = 0;
+    for (i, child) in parent.children.iter().enumerate() {
+        let Some(rk) = child.runtime_key.as_deref() else { continue; };
+        if runtime_key_belongs_to_template_path(rk, template_path) {
+            if start.is_none() {
+                start = Some(i);
+            }
+            end = i + 1;
+        } else if start.is_some() {
+            // contiguous range ended
+            break;
+        }
+    }
+
+    match start {
+        Some(s) => {
+            parent.children.splice(s..end, replacement);
+            true
+        }
+        None => {
+            // No existing evaluated nodes (e.g. previous v-if false / empty v-for).
+            // Insertion position is ambiguous without full structural context; fall
+            // back to full eval for correctness. Empty->empty is harmless.
+            if replacement.is_empty() {
+                return true;
+            }
+            false
+        }
+    }
 }
 
 pub fn apply_patch(state: &mut UiValue, patch: &UiPatchOp) {
@@ -964,6 +1542,130 @@ mod tests {
             eval2.children[0].runtime_key.as_deref(),
             Some(format!("root/0[id{}]", meta2.window_start).as_str())
         );
+    }
+
+    #[test]
+    fn windowed_vfor_cache_hit_on_unrelated_patch() {
+        // Virtualized list depends on items only; selected is unrelated.
+        let xml = r#"<div><label>{{selected}}</label><div virtual="true" item-height="20" overscan="1" overflow="scroll-y" height="40"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div></div>"#;
+        let parsed = parse_ui(xml).unwrap();
+        let items = UiValue::Array((0..20).map(|i| obj(&[("id", UiValue::from(format!("id{i}"))), ("name", UiValue::from(format!("N{i}")))] )).collect());
+        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("selected", UiValue::from("none")), ("items", items.clone())]));
+        let eval1 = rt.evaluate().unwrap();
+        assert_eq!(rt.last_eval_full, true);
+        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_misses, 1);
+        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_hits, 0);
+        let meta1 = eval1.children[1].virtual_window.clone().expect("virtual window meta");
+        assert!(meta1.total_count == 20);
+
+        // Unrelated patch: selected changes, items unchanged.
+        let patches = vec![UiPatchOp::Set { path: "selected".into(), value: UiValue::from("id1") }];
+        for p in &patches { apply_patch(&mut rt.state, p); }
+        let (eval2, reason, full_eval) = rt.evaluate_patch(&patches).unwrap();
+        assert_eq!(reason, "dirty_subtree");
+        assert_eq!(full_eval, false);
+        // The windowed v-for subtree was not in the dirty set, so it was not
+        // re-evaluated at all (no rebuild, no miss). Cache entry was preserved.
+        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_misses, 0, "windowed v-for should not be rebuilt");
+        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_hits, 0);
+        assert_eq!(rt.last_eval_stats.windowed_vfor_nodes_materialized, 0, "no window nodes materialized on unrelated patch");
+        // Selected label updated.
+        assert_eq!(eval2.children[0].text.as_deref(), Some("id1"));
+        // Window unchanged.
+        let meta2 = eval2.children[1].virtual_window.clone().expect("virtual window meta");
+        assert_eq!(meta1.window_start, meta2.window_start);
+        assert_eq!(meta1.window_end, meta2.window_end);
+        assert_eq!(meta1.total_count, meta2.total_count);
+        // V-for item nodes unchanged.
+        assert_eq!(eval1.children[1].children.len(), eval2.children[1].children.len());
+        assert_eq!(eval1.children[1].children[0].runtime_key, eval2.children[1].children[0].runtime_key);
+    }
+
+    #[test]
+    fn patch_plan_skips_unrelated_windowed_vfor_dep() {
+        let xml = r#"<div><label>{{selected}}</label><div virtual="true" item-height="20" overscan="1" overflow="scroll-y" height="40"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div></div>"#;
+        let parsed = parse_ui(xml).unwrap();
+        let items = UiValue::Array(vec![obj(&[("id", UiValue::from("id0")), ("name", UiValue::from("N0"))])]);
+        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("selected", UiValue::from("none")), ("items", items)]));
+        let plan = rt.plan_patch_eval(&[UiPatchOp::Set { path: "selected".into(), value: UiValue::from("x") }]).expect("plan");
+        assert_eq!(plan.reason, "dirty_subtree");
+        // Should not include the virtual container / v-for subtree (root/1 or root/1/0).
+        assert!(plan.dirty_template_paths.iter().all(|p| p != "root/1" && p != "root/1/0"), "dirty paths should not include windowed v-for: {:?}", plan.dirty_template_paths);
+        // Should include the selected label path.
+        assert!(plan.dirty_template_paths.iter().any(|p| p == "root/0"), "dirty paths should include selected label: {:?}", plan.dirty_template_paths);
+    }
+
+    #[test]
+    fn patch_plan_marks_windowed_vfor_when_list_changes() {
+        let xml = r#"<div><label>{{selected}}</label><div virtual="true" item-height="20" overscan="1" overflow="scroll-y" height="40"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div></div>"#;
+        let parsed = parse_ui(xml).unwrap();
+        let items = UiValue::Array(vec![obj(&[("id", UiValue::from("id0")), ("name", UiValue::from("N0"))])]);
+        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("selected", UiValue::from("none")), ("items", items)]));
+        let plan = rt.plan_patch_eval(&[UiPatchOp::Set { path: "items".into(), value: UiValue::Array(vec![]) }]).expect("plan");
+        assert_eq!(plan.reason, "dirty_subtree");
+        assert!(plan.dirty_template_paths.iter().any(|p| p == "root/1/0" || p == "root/1"), "dirty paths should include v-for/list container: {:?}", plan.dirty_template_paths);
+    }
+
+    #[test]
+    fn patch_plan_replace_falls_back_to_full() {
+        let xml = r#"<div><label>{{selected}}</label></div>"#;
+        let parsed = parse_ui(xml).unwrap();
+        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("selected", UiValue::from("none"))]));
+        assert!(rt.plan_patch_eval(&[UiPatchOp::Replace { state: UiValue::Null }]).is_none());
+    }
+
+    #[test]
+    fn windowed_vfor_cache_hits_on_full_eval_when_window_unchanged() {
+        let xml = r#"<div virtual="true" item-height="20" overscan="1" overflow="scroll-y" height="40"><div v-for="it in items" key="it.id"><label>{{it.name}}</label></div></div>"#;
+        let parsed = parse_ui(xml).unwrap();
+        let items = UiValue::Array((0..20).map(|i| obj(&[("id", UiValue::from(format!("id{i}"))), ("name", UiValue::from(format!("N{i}")))] )).collect());
+        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("items", items.clone())]));
+        let _ = rt.evaluate().unwrap();
+        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_misses, 1);
+        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_hits, 0);
+        // Same state/hints => windowed cache hit on full eval.
+        let _ = rt.evaluate().unwrap();
+        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_misses, 0);
+        assert_eq!(rt.last_eval_stats.windowed_vfor_cache_hits, 1);
+    }
+
+    #[test]
+    fn patch_vif_false_to_true_falls_back_safely() {
+        // Node absent in old eval (v-if false). Dirty splice cannot place it safely,
+        // so partial eval must fall back to full eval and produce correct tree.
+        let xml = r#"<div><label v-if="show">Hello</label><label>{{other}}</label></div>"#;
+        let parsed = parse_ui(xml).unwrap();
+        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("show", UiValue::Bool(false)), ("other", UiValue::from("x"))]));
+        let eval1 = rt.evaluate().unwrap();
+        assert_eq!(eval1.children.len(), 1);
+        assert_eq!(eval1.children[0].text.as_deref(), Some("x"));
+
+        let patches = vec![UiPatchOp::Set { path: "show".into(), value: UiValue::Bool(true) }];
+        for p in &patches { apply_patch(&mut rt.state, p); }
+        let (eval2, reason, full_eval) = rt.evaluate_patch(&patches).unwrap();
+        assert_eq!(full_eval, true, "missing-range insertion must fall back to full eval");
+        assert!(reason == "full_splice_fallback" || reason == "full_fallback" || reason == "full_no_prev");
+        assert_eq!(eval2.children.len(), 2);
+        assert_eq!(eval2.children[0].text.as_deref(), Some("Hello"));
+        assert_eq!(eval2.children[1].text.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn patch_vif_true_to_false_removes_node_via_partial_splice() {
+        // Existing node becomes hidden: splice removes range safely.
+        let xml = r#"<div><label v-if="show">Hello</label><label>{{other}}</label></div>"#;
+        let parsed = parse_ui(xml).unwrap();
+        let mut rt = ScreenRuntime::new(parsed.root, obj(&[("show", UiValue::Bool(true)), ("other", UiValue::from("x"))]));
+        let eval1 = rt.evaluate().unwrap();
+        assert_eq!(eval1.children.len(), 2);
+
+        let patches = vec![UiPatchOp::Set { path: "show".into(), value: UiValue::Bool(false) }];
+        for p in &patches { apply_patch(&mut rt.state, p); }
+        let (eval2, reason, full_eval) = rt.evaluate_patch(&patches).unwrap();
+        assert_eq!(full_eval, false);
+        assert_eq!(reason, "dirty_subtree");
+        assert_eq!(eval2.children.len(), 1);
+        assert_eq!(eval2.children[0].text.as_deref(), Some("x"));
     }
 }
 

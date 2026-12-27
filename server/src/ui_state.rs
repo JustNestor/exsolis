@@ -25,9 +25,12 @@ struct ScreenState {
     state: UiValue,
     /// False after `hide()`; the entry is retained for `UiShow` dedup.
     shown: bool,
-    /// A patch changed state while hidden. The client's cached copy is
-    /// stale, so the next mount must be a full `UiMount`, not `UiShow`.
-    dirty_while_hidden: bool,
+    /// State the client cache should have while this screen is hidden.
+    /// Captured on the shown->hidden transition. Hidden mutations advance
+    /// `state` but never mutate this baseline, so reopen can diff
+    /// baseline -> new state and emit `UiShow + UiPatch` instead of a
+    /// full `UiMount`. Cleared when the screen is shown/mounted fresh.
+    hidden_baseline: Option<UiValue>,
 }
 
 fn ui_value_stats(value: &UiValue) -> (usize, usize, usize) {
@@ -58,6 +61,51 @@ fn ui_value_stats(value: &UiValue) -> (usize, usize, usize) {
             (nodes, arrays, maps)
         }
         _ => (1, 0, 0),
+    }
+}
+
+fn diff_ui_values(old: &UiValue, new: &UiValue) -> Vec<UiPatchOp> {
+    let (UiValue::Map(old_map), UiValue::Map(new_map)) = (old, new) else {
+        return vec![UiPatchOp::Replace { state: new.clone() }];
+    };
+    let mut ops = Vec::new();
+    for (k, new_v) in new_map {
+        match old_map.get(k) {
+            Some(old_v) if old_v == new_v => {}
+            Some(UiValue::Array(old_arr)) => {
+                if let UiValue::Array(new_arr) = new_v {
+                    if old_arr.len() == new_arr.len() {
+                        for (i, (ov, nv)) in old_arr.iter().zip(new_arr.iter()).enumerate() {
+                            if ov != nv {
+                                ops.push(UiPatchOp::Set {
+                                    path: format!("{k}.{i}"),
+                                    value: nv.clone(),
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                }
+                ops.push(UiPatchOp::Set {
+                    path: k.clone(),
+                    value: new_v.clone(),
+                });
+            }
+            _ => ops.push(UiPatchOp::Set {
+                path: k.clone(),
+                value: new_v.clone(),
+            }),
+        }
+    }
+    for k in old_map.keys() {
+        if !new_map.contains_key(k) {
+            ops.push(UiPatchOp::Remove { path: k.clone() });
+        }
+    }
+    if ops.is_empty() {
+        vec![UiPatchOp::Replace { state: new.clone() }]
+    } else {
+        ops
     }
 }
 
@@ -110,9 +158,6 @@ impl UiStateStore {
         if changed.is_empty() {
             return false;
         }
-        if !screen.shown {
-            screen.dirty_while_hidden = true;
-        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -134,17 +179,22 @@ impl UiStateStore {
         let mount_started = Instant::now();
         let id = id.into();
         let xml = xml.into();
-        // UiShow dedup: this player already has this exact screen (xml +
-        // state), it is currently hidden, and nothing patched it while
-        // hidden — the client's cached copy is still valid, so resend only
-        // the show signal instead of the full (potentially huge) state.
-        let show_dedup = self
-            .screens
-            .get(&player_id)
-            .and_then(|m| m.get(&id))
-            .is_some_and(|s| {
-                !s.shown && !s.dirty_while_hidden && s.xml == xml && s.state == state
-            });
+        // UiShow dedup / show+patch: if the screen is hidden with the same
+        // XML and we have a hide-time baseline (what the client cache has),
+        // we can reopen without a full UiMount. Hidden mutations advance
+        // server state but never mutate the baseline, so diff(baseline, new)
+        // safely covers both wire-patched and no-wire hidden changes.
+        let existing = self.screens.get(&player_id).and_then(|m| m.get(&id));
+        let hidden_same_xml = existing.is_some_and(|s| !s.shown && s.xml == xml);
+        let baseline = existing.and_then(|s| {
+            if !s.shown {
+                s.hidden_baseline.as_ref()
+            } else {
+                None
+            }
+        });
+        let show_dedup = hidden_same_xml && baseline.is_some_and(|b| b == &state);
+        let show_then_patch = hidden_same_xml && baseline.is_some_and(|b| b != &state);
         let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
         let xml_bytes = xml.len();
         tracing::info!(
@@ -156,6 +206,7 @@ impl UiStateStore {
             state_arrays,
             state_maps,
             show_dedup,
+            show_then_patch,
             elapsed_ms = mount_started.elapsed().as_secs_f64() * 1000.0,
             at_ms = exsolis_common::epoch_ms(),
             "UiStateStore mount"
@@ -166,12 +217,39 @@ impl UiStateStore {
                 .get_mut(&player_id)
                 .and_then(|m| m.get_mut(&id))
             {
+                screen.state = state;
                 screen.shown = true;
+                screen.hidden_baseline = None;
             }
             outgoing.write(OutgoingPacket::to(
                 player_id,
                 ServerMessage::UiShow { id },
             ));
+            return;
+        }
+        if show_then_patch {
+            let patches = baseline
+                .map(|b| diff_ui_values(b, &state))
+                .unwrap_or_default();
+            if let Some(screen) = self
+                .screens
+                .get_mut(&player_id)
+                .and_then(|m| m.get_mut(&id))
+            {
+                screen.state = state;
+                screen.shown = true;
+                screen.hidden_baseline = None;
+            }
+            outgoing.write(OutgoingPacket::to(
+                player_id,
+                ServerMessage::UiShow { id: id.clone() },
+            ));
+            if !patches.is_empty() {
+                outgoing.write(OutgoingPacket::to(
+                    player_id,
+                    ServerMessage::UiPatch { id, patches },
+                ));
+            }
             return;
         }
         outgoing.write(OutgoingPacket::to(
@@ -198,7 +276,7 @@ impl UiStateStore {
                 xml,
                 state,
                 shown: true,
-                dirty_while_hidden: false,
+                hidden_baseline: None,
             },
         );
     }
@@ -222,7 +300,7 @@ impl UiStateStore {
         let xml = screen.xml.clone();
         let state = screen.state.clone();
         screen.shown = true;
-        screen.dirty_while_hidden = false;
+        screen.hidden_baseline = None;
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiMount {
@@ -258,9 +336,6 @@ impl UiStateStore {
         }
         let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
         screen.state = state.clone();
-        if !screen.shown {
-            screen.dirty_while_hidden = true;
-        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -357,11 +432,9 @@ impl UiStateStore {
         if !changed {
             if let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(id)) {
                 screen.state = state;
-                if !screen.shown {
-                    // Mutated without going over the wire: cached client copy
-                    // (if any) is now stale.
-                    screen.dirty_while_hidden = true;
-                }
+                // No wire patch was emitted. If hidden, the hide-time baseline
+                // still represents the client's cache, so reopen will diff
+                // baseline -> this new state safely.
             }
         }
         tracing::debug!(
@@ -393,9 +466,6 @@ impl UiStateStore {
             return false;
         }
         set_path_value(&mut screen.state, path, value.clone());
-        if !screen.shown {
-            screen.dirty_while_hidden = true;
-        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -424,9 +494,6 @@ impl UiStateStore {
             return false;
         }
         remove_path_value(&mut screen.state, path);
-        if !screen.shown {
-            screen.dirty_while_hidden = true;
-        }
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -452,6 +519,12 @@ impl UiStateStore {
             .get_mut(&player_id)
             .and_then(|m| m.get_mut(id))
         {
+            if screen.shown || screen.hidden_baseline.is_none() {
+                // Capture the client-cache baseline at hide time. While
+                // hidden, mutations update `state` but not this baseline,
+                // so reopen can emit UiShow + diff(baseline, new_state).
+                screen.hidden_baseline = Some(screen.state.clone());
+            }
             screen.shown = false;
         }
         outgoing.write(OutgoingPacket::to(
@@ -831,12 +904,13 @@ mod tests {
         assert_eq!(drain_kinds(&mut app), vec!["show"]);
         phase(&mut app, 4);
         assert_eq!(drain_kinds(&mut app), vec!["hide"]);
-        // Patch while hidden dirties the cached copy...
+        // Patch while hidden advances server state but baseline (client cache)
+        // remains the hide-time snapshot...
         phase(&mut app, 5);
         assert_eq!(drain_kinds(&mut app), vec!["patch"]);
-        // ...so even a mount matching the patched store state is a full UiMount.
+        // ...so reopen diffs baseline -> requested state: UiShow + UiPatch, no full mount.
         phase(&mut app, 6);
-        assert_eq!(drain_kinds(&mut app), vec!["mount"]);
+        assert_eq!(drain_kinds(&mut app), vec!["show", "patch"]);
         // Resync of a known screen emits a full mount; unknown is a no-op.
         phase(&mut app, 7);
         assert_eq!(drain_kinds(&mut app), vec!["mount"]);
@@ -846,5 +920,191 @@ mod tests {
         let log = app.world().resource::<TestLog>().0.join(" ");
         assert!(log.contains("resync-known=true"), "{log}");
         assert!(log.contains("resync-unknown=false"), "{log}");
+    }
+
+    #[derive(Resource, Default)]
+    struct MountSeq(u8);
+
+    fn drive_mount_seq(
+        mut store: ResMut<UiStateStore>,
+        mut out: MessageWriter<OutgoingPacket>,
+        seq: Res<MountSeq>,
+    ) {
+        match seq.0 {
+            1 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Inv")),
+            2 => store.hide(&mut out, 7, "inv"),
+            // Same XML, different state while hidden and cache is clean:
+            // should become UiShow + UiPatch (no full UiMount).
+            3 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Inv2")),
+            4 => store.hide(&mut out, 7, "inv"),
+            // Identical to current retained state -> plain UiShow dedup.
+            5 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Inv2")),
+            6 => store.hide(&mut out, 7, "inv"),
+            // Dirty while hidden (patch applied) then mount with different state
+            // must fall back to full UiMount because client cache is stale.
+            7 => {
+                store.apply_patches(
+                    &mut out,
+                    7,
+                    "inv",
+                    vec![UiPatchOp::Set {
+                        path: "title".to_owned(),
+                        value: UiValue::from("Dirty"),
+                    }],
+                );
+            }
+            8 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Inv3")),
+            // XML changed while hidden -> full UiMount.
+            9 => store.hide(&mut out, 7, "inv"),
+            10 => store.mount(&mut out, 7, "inv", "<div v='2'/>", test_state("Inv3")),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn hidden_mount_same_xml_changed_state_sends_show_then_patch() {
+        use bevy_app::{App, Update};
+        use bevy_ecs::message::Messages;
+
+        let mut app = App::new();
+        app.add_message::<OutgoingPacket>()
+            .init_resource::<UiStateStore>()
+            .init_resource::<MountSeq>()
+            .add_systems(Update, drive_mount_seq);
+
+        let drain = |app: &mut App| -> Vec<(String, Option<String>)> {
+            app.world_mut()
+                .resource_mut::<Messages<OutgoingPacket>>()
+                .drain()
+                .map(|p| match p.payload {
+                    crate::net::Payload::Msg(ServerMessage::UiMount { id, .. }) => {
+                        ("mount".to_owned(), Some(id))
+                    }
+                    crate::net::Payload::Msg(ServerMessage::UiShow { id }) => {
+                        ("show".to_owned(), Some(id))
+                    }
+                    crate::net::Payload::Msg(ServerMessage::UiHide { id }) => {
+                        ("hide".to_owned(), Some(id))
+                    }
+                    crate::net::Payload::Msg(ServerMessage::UiPatch { id, patches }) => {
+                        let kind = match patches.first() {
+                            Some(UiPatchOp::Replace { .. }) => "patch:replace",
+                            Some(UiPatchOp::Set { .. }) => "patch:set",
+                            Some(UiPatchOp::Remove { .. }) => "patch:remove",
+                            _ => "patch",
+                        };
+                        (kind.to_owned(), Some(id))
+                    }
+                    _ => ("other".to_owned(), None),
+                })
+                .collect()
+        };
+        let step = |app: &mut App, n: u8| {
+            app.world_mut().resource_mut::<MountSeq>().0 = n;
+            app.update();
+        };
+
+        step(&mut app, 1);
+        assert_eq!(drain(&mut app), vec![("mount".to_owned(), Some("inv".to_owned()))]);
+        step(&mut app, 2);
+        assert_eq!(drain(&mut app), vec![("hide".to_owned(), Some("inv".to_owned()))]);
+
+        step(&mut app, 3);
+        assert_eq!(
+            drain(&mut app),
+            vec![
+                ("show".to_owned(), Some("inv".to_owned())),
+                ("patch:set".to_owned(), Some("inv".to_owned())),
+            ]
+        );
+
+        step(&mut app, 4);
+        assert_eq!(drain(&mut app), vec![("hide".to_owned(), Some("inv".to_owned()))]);
+        step(&mut app, 5);
+        assert_eq!(drain(&mut app), vec![("show".to_owned(), Some("inv".to_owned()))]);
+
+        step(&mut app, 6);
+        assert_eq!(drain(&mut app), vec![("hide".to_owned(), Some("inv".to_owned()))]);
+        step(&mut app, 7);
+        assert_eq!(drain(&mut app), vec![("patch:set".to_owned(), Some("inv".to_owned()))]);
+        // Hidden mutation advanced server state but baseline stayed at hide-time
+        // snapshot; reopen diffs baseline -> requested state (no full mount).
+        step(&mut app, 8);
+        assert_eq!(
+            drain(&mut app),
+            vec![
+                ("show".to_owned(), Some("inv".to_owned())),
+                ("patch:set".to_owned(), Some("inv".to_owned())),
+            ]
+        );
+
+        step(&mut app, 9);
+        assert_eq!(drain(&mut app), vec![("hide".to_owned(), Some("inv".to_owned()))]);
+        step(&mut app, 10);
+        assert_eq!(drain(&mut app), vec![("mount".to_owned(), Some("inv".to_owned()))]);
+    }
+
+    #[derive(Resource, Default)]
+    struct NoWireSeq(u8);
+
+    fn drive_no_wire(
+        mut store: ResMut<UiStateStore>,
+        mut out: MessageWriter<OutgoingPacket>,
+        seq: Res<NoWireSeq>,
+    ) {
+        match seq.0 {
+            1 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Inv")),
+            2 => store.hide(&mut out, 7, "inv"),
+            3 => {
+                // No-wire mutation while hidden: state changes but no UiPatch is sent.
+                // Baseline (captured at hide) still represents the client cache.
+                if let Some(screen) = store.screens.get_mut(&7).and_then(|m| m.get_mut("inv")) {
+                    screen.state = test_state("Silent");
+                }
+            }
+            4 => store.mount(&mut out, 7, "inv", "<div/>", test_state("Final")),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn hidden_no_wire_mutation_reopens_as_show_plus_patch() {
+        use bevy_app::{App, Update};
+        use bevy_ecs::message::Messages;
+
+        let mut app = App::new();
+        app.add_message::<OutgoingPacket>()
+            .init_resource::<UiStateStore>()
+            .init_resource::<NoWireSeq>()
+            .add_systems(Update, drive_no_wire);
+
+        let drain = |app: &mut App| -> Vec<String> {
+            app.world_mut()
+                .resource_mut::<Messages<OutgoingPacket>>()
+                .drain()
+                .map(|p| match p.payload {
+                    crate::net::Payload::Msg(ServerMessage::UiMount { .. }) => "mount".to_owned(),
+                    crate::net::Payload::Msg(ServerMessage::UiShow { .. }) => "show".to_owned(),
+                    crate::net::Payload::Msg(ServerMessage::UiHide { .. }) => "hide".to_owned(),
+                    crate::net::Payload::Msg(ServerMessage::UiPatch { .. }) => "patch".to_owned(),
+                    _ => "other".to_owned(),
+                })
+                .collect()
+        };
+        let step = |app: &mut App, n: u8| {
+            app.world_mut().resource_mut::<NoWireSeq>().0 = n;
+            app.update();
+        };
+
+        step(&mut app, 1);
+        assert_eq!(drain(&mut app), vec!["mount"]);
+        step(&mut app, 2);
+        assert_eq!(drain(&mut app), vec!["hide"]);
+        step(&mut app, 3);
+        assert!(drain(&mut app).is_empty(), "no-wire mutation must not emit");
+        // Baseline is Inv (hide-time); requested is Final; Silent was no-wire.
+        // Must reopen as UiShow + UiPatch diff, not full UiMount.
+        step(&mut app, 4);
+        assert_eq!(drain(&mut app), vec!["show", "patch"]);
     }
 }

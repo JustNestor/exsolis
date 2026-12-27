@@ -616,6 +616,68 @@ fn collect_entities_by_key(
     }
 }
 
+fn find_def_by_runtime_key<'a>(node: &'a parse::WidgetDef, key: &str) -> Option<&'a parse::WidgetDef> {
+    if node.runtime_key.as_deref() == Some(key) {
+        return Some(node);
+    }
+    for c in &node.children {
+        if let Some(found) = find_def_by_runtime_key(c, key) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn parent_template_path(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(p, _)| p)
+}
+
+fn can_realize_in_place(
+    entity: Entity,
+    def: &parse::WidgetDef,
+    old_def: &parse::WidgetDef,
+    click_actions: &Query<&spawn::UiClickAction>,
+    enter_actions: &Query<&spawn::UiPointerEnterAction>,
+    leave_actions: &Query<&spawn::UiPointerLeaveAction>,
+    draggables: &Query<&drag::Draggable>,
+    droppables: &Query<&drag::Droppable>,
+) -> bool {
+    if old_def.kind != def.kind {
+        return false;
+    }
+    let mut warnings = Vec::new();
+    let resolved = style::resolve(def.kind, &def.attrs, &mut warnings);
+    let mut old_warnings = Vec::new();
+    let old_resolved = style::resolve(old_def.kind, &old_def.attrs, &mut old_warnings);
+    let wants_click = def.on_click.is_some() || def.on_secondary_click.is_some();
+    let wants_enter = def.on_pointer_enter.is_some();
+    let wants_leave = def.on_pointer_leave.is_some();
+    let wants_draggable = resolved.drag.draggable;
+    let wants_droppable = resolved.drag.droppable;
+    let has_click = click_actions.get(entity).is_ok();
+    let has_enter = enter_actions.get(entity).is_ok();
+    let has_leave = leave_actions.get(entity).is_ok();
+    let has_draggable = draggables.get(entity).is_ok();
+    let has_droppable = droppables.get(entity).is_ok();
+    let interaction_shape_changed = wants_click != has_click
+        || wants_enter != has_enter
+        || wants_leave != has_leave
+        || wants_draggable != has_draggable
+        || wants_droppable != has_droppable;
+    let scroll_shape_changed = (resolved.node.overflow.x == bevy_ui::OverflowAxis::Scroll)
+        != (old_resolved.node.overflow.x == bevy_ui::OverflowAxis::Scroll)
+        || (resolved.node.overflow.y == bevy_ui::OverflowAxis::Scroll)
+            != (old_resolved.node.overflow.y == bevy_ui::OverflowAxis::Scroll)
+        || resolved.scrollbar != old_resolved.scrollbar
+        || resolved.scrollbar_color != old_resolved.scrollbar_color
+        || resolved.scrollbar_track != old_resolved.scrollbar_track
+        || resolved.virtual_enabled != old_resolved.virtual_enabled
+        || resolved.virtual_item_height != old_resolved.virtual_item_height
+        || resolved.virtual_overscan != old_resolved.virtual_overscan
+        || resolved.background_image != old_resolved.background_image;
+    !interaction_shape_changed && !scroll_shape_changed
+}
+
 fn flatten_defs_by_runtime_key<'a>(
     node: &'a parse::WidgetDef,
     out: &mut HashMap<String, &'a parse::WidgetDef>,
@@ -1324,12 +1386,12 @@ fn handle_ui_packets(
                     }
                 };
                 let apply_started = Instant::now();
-                for p in patches {
+                for p in patches.iter() {
                     runtime::apply_patch(&mut rt.state, p);
                 }
                 let apply_ms = apply_started.elapsed().as_secs_f64() * 1000.0;
                 let eval_started = Instant::now();
-                let new_eval = match rt.evaluate() {
+                let (new_eval, eval_reason, full_eval) = match rt.evaluate_patch(patches.as_slice()) {
                     Ok(r) => r,
                     Err(e) => {
                         warn!("ui `{id}` patch eval failed: {e}; hiding");
@@ -1355,6 +1417,9 @@ fn handle_ui_packets(
                 };
 
                 if new_eval == old_eval {
+                    let dirty_paths = rt.last_eval_dirty_count;
+                    let windowed_vfor_cache_hits = rt.last_eval_stats.windowed_vfor_cache_hits;
+                    let windowed_vfor_cache_misses = rt.last_eval_stats.windowed_vfor_cache_misses;
                     rt.eval_root = Some(new_eval);
                     ui.roots.insert(id.clone(), wrapper);
                     ui.runtimes.insert(id.clone(), rt);
@@ -1365,6 +1430,11 @@ fn handle_ui_packets(
                         apply_ms,
                         eval_ms,
                         total_ms = started.elapsed().as_secs_f64() * 1000.0,
+                        full_eval,
+                        dirty_paths,
+                        windowed_vfor_cache_hits,
+                        windowed_vfor_cache_misses,
+                        reason = eval_reason,
                         "ui patch no-op (eval unchanged)"
                     );
                     continue;
@@ -1380,6 +1450,151 @@ fn handle_ui_packets(
                 let existing_count = existing.len();
                 let old_nodes = runtime::count_widget_nodes(&old_eval);
                 let new_nodes = runtime::count_widget_nodes(&new_eval);
+
+                // Partial reconcile: only affected subtree(s) when patch eval was partial.
+                // Transactional preflight: resolve/validate everything before mutating ECS.
+                if !full_eval && !rt.last_dirty_template_paths.is_empty() {
+                    let mut parent_paths: Vec<String> = Vec::new();
+                    let mut can_partial = true;
+                    for dp in &rt.last_dirty_template_paths {
+                        let Some(pp) = parent_template_path(dp) else { can_partial = false; break; };
+                        if !parent_paths.iter().any(|p| p == pp) {
+                            parent_paths.push(pp.to_owned());
+                        }
+                    }
+                    // If parent is content root, the normal full path is fine and simple.
+                    let content_key_probe = old_eval.runtime_key.clone().unwrap_or_default();
+                    if parent_paths.iter().any(|p| p == &content_key_probe || p == "root") {
+                        can_partial = false;
+                    }
+                    struct PartialParent<'a> {
+                        parent_entity: Entity,
+                        new_def: &'a parse::WidgetDef,
+                        old_def: &'a parse::WidgetDef,
+                    }
+                    let mut partial_parents: Vec<PartialParent<'_>> = Vec::new();
+                    if can_partial {
+                        for pp in &parent_paths {
+                            let Some(parent_entity) = existing.get(pp).copied() else { can_partial = false; break; };
+                            if parent_entity == wrapper { can_partial = false; break; }
+                            let Some(new_def) = find_def_by_runtime_key(&new_eval, pp) else { can_partial = false; break; };
+                            let Some(old_def) = find_def_by_runtime_key(&old_eval, pp) else { can_partial = false; break; };
+                            // Cursor overlays / structural mismatches are unsafe for partial in-place reconcile.
+                            if new_def.kind == parse::WidgetKind::Cursor || old_def.kind == parse::WidgetKind::Cursor {
+                                can_partial = false; break;
+                            }
+                            if !can_realize_in_place(
+                                parent_entity,
+                                new_def,
+                                old_def,
+                                &click_actions,
+                                &enter_actions,
+                                &leave_actions,
+                                &drag_q.draggables,
+                                &drag_q.droppables,
+                            ) {
+                                can_partial = false; break;
+                            }
+                            partial_parents.push(PartialParent { parent_entity, new_def, old_def });
+                        }
+                    }
+                    if can_partial && !partial_parents.is_empty() {
+                        let mut despawned: HashSet<Entity> = HashSet::new();
+                        let mut partial_abort_remount = false;
+                        for p in &partial_parents {
+                            let mut old_subdefs: HashMap<String, &parse::WidgetDef> = HashMap::new();
+                            flatten_defs_by_runtime_key(p.old_def, &mut old_subdefs);
+                            let mut existing_sub: HashMap<String, Entity> = HashMap::new();
+                            collect_entities_by_key(p.parent_entity, id, &elements, &children_q, &mut existing_sub);
+                            let mut local_used: HashSet<Entity> = HashSet::new();
+                            let realized_entity = realize_node(
+                                &mut commands,
+                                id,
+                                p.new_def,
+                                spawn::Inherited {
+                                    color: bevy_color::Color::srgb(1.0, 1.0, 1.0),
+                                    font_size: 16.0,
+                                },
+                                &existing_sub,
+                                &old_subdefs,
+                                &mut local_used,
+                                &mut texts,
+                                &mut images,
+                                &mut bgs,
+                                &mut borders,
+                                &mut nodes,
+                                &elements,
+                                &click_actions,
+                                &enter_actions,
+                                &leave_actions,
+                                &hover_styles,
+                                &drag_q.draggables,
+                                &drag_q.droppables,
+                                &virtual_lists,
+                                &children_q,
+                            );
+                            // Preflight should guarantee in-place realization. If not, do NOT fall
+                            // back to full reconcile (earlier parents may already be mutated).
+                            // Remount is the safe recovery.
+                            if realized_entity != p.parent_entity {
+                                warn!(
+                                    "ui `{id}`: partial reconcile invariant violated (entity replaced after preflight); remounting"
+                                );
+                                collect_subtree(realized_entity, &children_q, &mut despawned);
+                                commands.entity(realized_entity).despawn();
+                                partial_abort_remount = true;
+                                can_partial = false;
+                                break;
+                            }
+                            // Despawn old entities in this parent subtree that are no longer used.
+                            // NOTE: do not blanket-mark the whole subtree as used; removed nodes must despawn.
+                            for (k, e) in &existing_sub {
+                                if *e == p.parent_entity || local_used.contains(e) || despawned.contains(e) {
+                                    continue;
+                                }
+                                if old_subdefs.contains_key(k) {
+                                    collect_subtree(*e, &children_q, &mut despawned);
+                                    commands.entity(*e).despawn();
+                                }
+                            }
+                            used.extend(local_used);
+                        }
+                        if partial_abort_remount {
+                            remount_screen(&mut commands, &mut ui, id, new_eval, rt);
+                            continue;
+                        }
+                        if can_partial {
+                            let dirty_paths = rt.last_eval_dirty_count;
+                            let windowed_vfor_cache_hits = rt.last_eval_stats.windowed_vfor_cache_hits;
+                            let windowed_vfor_cache_misses = rt.last_eval_stats.windowed_vfor_cache_misses;
+                            rt.eval_root = Some(new_eval);
+                            rt.root_entity = Some(wrapper);
+                            ui.roots.insert(id.clone(), wrapper);
+                            ui.runtimes.insert(id.clone(), rt);
+                            tracing::debug!(
+                                target: "ui.perf",
+                                screen = %id,
+                                patch_count,
+                                apply_ms,
+                                eval_ms,
+                                reconcile_ms = reconcile_started.elapsed().as_secs_f64() * 1000.0,
+                                total_ms = started.elapsed().as_secs_f64() * 1000.0,
+                                existing_count,
+                                used_count = used.len(),
+                                old_nodes,
+                                new_nodes,
+                                reason = eval_reason,
+                                full_eval,
+                                dirty_paths,
+                                windowed_vfor_cache_hits,
+                                windowed_vfor_cache_misses,
+                                "ui patch reconciled (partial subtree)"
+                            );
+                            continue;
+                        }
+                        // Preflight failed before mutation: safe to fall back to full reconcile.
+                    }
+                }
 
                 // Find content root entity (child of wrapper that is not cursor overlay).
                 // The content root is the one whose runtime_key matches old_eval.runtime_key.
@@ -1482,6 +1697,9 @@ fn handle_ui_packets(
                         }
                     }
 
+                    let dirty_paths = rt.last_eval_dirty_count;
+                    let windowed_vfor_cache_hits = rt.last_eval_stats.windowed_vfor_cache_hits;
+                    let windowed_vfor_cache_misses = rt.last_eval_stats.windowed_vfor_cache_misses;
                     rt.eval_root = Some(new_eval);
                     rt.root_entity = Some(wrapper);
                     ui.roots.insert(id.clone(), wrapper);
@@ -1498,7 +1716,11 @@ fn handle_ui_packets(
                         used_count = used.len(),
                         old_nodes,
                         new_nodes,
-                        reason = "patch",
+                        reason = eval_reason,
+                        full_eval,
+                        dirty_paths,
+                        windowed_vfor_cache_hits,
+                        windowed_vfor_cache_misses,
                         "ui patch reconciled"
                     );
                 } else {
@@ -1781,6 +2003,8 @@ fn handle_virtual_scroll_range_changes(
                 }
             }
 
+            let windowed_vfor_cache_hits = rt.last_eval_stats.windowed_vfor_cache_hits;
+            let windowed_vfor_cache_misses = rt.last_eval_stats.windowed_vfor_cache_misses;
             rt.eval_root = Some(new_eval);
             rt.root_entity = Some(wrapper);
             ui.roots.insert(ui_id.clone(), wrapper);
@@ -1791,6 +2015,10 @@ fn handle_virtual_scroll_range_changes(
                 eval_ms,
                 reconcile_ms = reconcile_started.elapsed().as_secs_f64() * 1000.0,
                 reason = "scroll_range",
+                full_eval = true,
+                dirty_paths = 0usize,
+                windowed_vfor_cache_hits,
+                windowed_vfor_cache_misses,
                 at_ms = exsolis_common::epoch_ms(),
                 "ui virtual window reconciled"
             );
