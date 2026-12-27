@@ -13,6 +13,8 @@
 //! `<img src="icons/sword.png" alt="Sword" width="32" height="32"/>` draws a
 //! PNG/JPEG from `assets/ui/`. `src` must be a relative path inside that
 //! folder (no `..`, no absolute paths); `alt` is shown if the file can't load.
+//! `<progress value="3" max="10"/>` draws a determinate progress fill; place it
+//! inside a styled `<div>` to provide the track.
 //! Scrollable panels use `overflow="scroll"` (both axes), `scroll-x`, or
 //! `scroll-y`; scrollbars are shown by default and can be hidden with
 //! `scrollbar="false"`. Any widget can use `background-image="panels/paper.png"`
@@ -45,6 +47,7 @@ pub enum WidgetKind {
     Label,
     Button,
     Image,
+    Progress,
     /// Hidden until the parent drag source is moved; its subtree follows the pointer.
     Cursor,
 }
@@ -177,6 +180,9 @@ const STYLE_ATTRS: &[&str] = &[
     "droppable",
     "drag-group",
     "drag-ghost-bg",
+    // progress widget
+    "value",
+    "max",
 ];
 
 pub fn parse_ui(xml: &str) -> Result<ParsedUi, ParseError> {
@@ -209,6 +215,7 @@ fn convert(
         "label" => WidgetKind::Label,
         "button" => WidgetKind::Button,
         "img" => WidgetKind::Image,
+        "progress" => WidgetKind::Progress,
         "cursor" => WidgetKind::Cursor,
         other => {
             return Err(ParseError::UnknownElement {
@@ -452,6 +459,16 @@ mod tests {
         assert_eq!(i.src.as_deref(), Some("icons/a.png"));
         assert_eq!(i.alt.as_deref(), Some("A"));
         assert_eq!(i.attrs["width"], "8");
+    }
+
+    #[test]
+    fn parses_progress_widget() {
+        let ui = parse_ui(r#"<div><progress value="{{loaded}}" max="{{total}}"/></div>"#).unwrap();
+        assert!(ui.warnings.is_empty());
+        let progress = &ui.root.children[0];
+        assert_eq!(progress.kind, WidgetKind::Progress);
+        assert_eq!(progress.attrs["value"], "{{loaded}}");
+        assert_eq!(progress.attrs["max"], "{{total}}");
     }
 
     #[test]

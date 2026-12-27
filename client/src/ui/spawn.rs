@@ -900,6 +900,9 @@ pub(crate) fn spawn_widget(
                 }
             }
         }
+        WidgetKind::Progress => {
+            e.insert(Pickable::IGNORE);
+        }
         WidgetKind::Button => {
             // `Button` requires `Interaction`, which drives hover styling.
             e.insert(Button);
