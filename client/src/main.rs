@@ -78,6 +78,79 @@ pub fn connection_config() -> ConnectionConfig {
 
 use tracing_subscriber::prelude::*;
 
+/// File log sink (in addition to stdout): previous `exsolis.log` is renamed
+/// aside at startup (`<path>.<epoch-secs>`, suffixed on collision) — plain
+/// rename, no compression/archiving. `EXSOLIS_LOG_FILE` overrides the path;
+/// `off` disables file logging.
+fn log_file_layer(_app: &mut App) -> Option<bevy_log::BoxedLayer> {
+    #[cfg(feature = "tracy")]
+    {
+        return None;
+    }
+    #[cfg(not(feature = "tracy"))]
+    {
+        let path = match std::env::var("EXSOLIS_LOG_FILE") {
+            Ok(v) if v == "off" => return None,
+            Ok(v) => std::path::PathBuf::from(v),
+            Err(_) => std::path::PathBuf::from("exsolis.log"),
+        };
+        rotate_log_file(&path);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .inspect_err(|e| eprintln!("warning: cannot open log file {}: {e}", path.display()))
+            .ok()?;
+        let writer = LogFileWriter(std::sync::Arc::new(std::sync::Mutex::new(file)));
+        Some(Box::new(
+            tracing_subscriber::fmt::layer()
+                .with_writer(writer)
+                .with_ansi(false),
+        ))
+    }
+}
+
+fn rotate_log_file(path: &std::path::Path) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() == 0 {
+        return;
+    }
+    let secs = exsolis_common::epoch_ms() / 1000;
+    let mut candidate = std::path::PathBuf::from(format!("{}.{secs}", path.display()));
+    let mut n = 1;
+    while candidate.exists() {
+        candidate = std::path::PathBuf::from(format!("{}.{secs}.{n}", path.display()));
+        n += 1;
+    }
+    match std::fs::rename(path, &candidate) {
+        Ok(()) => eprintln!("rotated previous log to {}", candidate.display()),
+        Err(e) => eprintln!("warning: cannot rotate log file {}: {e}", path.display()),
+    }
+}
+
+#[derive(Clone)]
+struct LogFileWriter(std::sync::Arc<std::sync::Mutex<std::fs::File>>);
+
+struct LogFileGuard<'a>(std::sync::MutexGuard<'a, std::fs::File>);
+
+impl std::io::Write for LogFileGuard<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogFileWriter {
+    type Writer = LogFileGuard<'a>;
+    fn make_writer(&'a self) -> Self::Writer {
+        LogFileGuard(self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
 fn main() {
     #[cfg(feature = "tracy")]
     {
@@ -99,6 +172,10 @@ fn main() {
                     resolution: WindowResolution::new(1920, 1080).with_scale_factor_override(1.0),
                     ..Default::default()
                 }),
+                ..Default::default()
+            })
+            .set(LogPlugin {
+                custom_layer: log_file_layer,
                 ..Default::default()
             }),
         ))

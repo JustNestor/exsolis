@@ -1,5 +1,6 @@
 /target
 log*
+/exsolis*.log*
 temp
 tools
 assets/ui/fastfetch.png
