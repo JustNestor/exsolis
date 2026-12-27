@@ -225,7 +225,7 @@ fn upload_atlas_image(vk: &VulkanContext, image: &Image, data: &[u8]) -> Option<
     let width = image.width();
     let height = image.height();
     let format = wgpu_to_vulkano_format(image.texture_descriptor.format).unwrap();
-    let bindless_id = upload_pixels(vk, width, height, format, data)?;
+    let bindless_id = upload_pixels(vk, width, height, format, data, true)?;
     Some(AtlasEntry {
         bindless_id,
         tex_id: sampled_image_index(bindless_id),
@@ -242,8 +242,11 @@ fn upload_pixels(
     height: u32,
     format: Format,
     data: &[u8],
+    wait_before: bool,
 ) -> Option<SampledImageId> {
-    vk.resources.flight(vk.flight_id).wait(None).unwrap();
+    if wait_before {
+        vk.resources.flight(vk.flight_id).wait(None).unwrap();
+    }
 
     let image_id = vk
         .resources
@@ -326,9 +329,12 @@ fn upload_pixels(
 
 // ------------------------------------------------------------------- images
 
-/// Distinct `<img>` uploads allowed per frame (each waits on the frame in
-/// flight, so a screen with many new icons trickles in instead of stalling).
-const MAX_IMAGE_UPLOADS_PER_FRAME: usize = 4;
+/// Hard cap on `<img>` uploads per frame; the binding limit is the time
+/// budget below (a screen with many new icons trickles in over frames
+/// instead of stalling one frame, but cheap icons drain fast).
+const MAX_IMAGE_UPLOADS_PER_FRAME: usize = 64;
+/// Per-frame time budget for decode+upload work in `sync_ui_images`.
+const IMAGE_SYNC_BUDGET_MS: u128 = 4;
 
 struct UiImageEntry {
     #[allow(dead_code)]
@@ -377,7 +383,7 @@ fn sync_ui_images(
 
     // Pending = referenced srcs not yet registered/failed. On a cold
     // inventory open this is every visible creative icon (~90-100), drained
-    // at MAX_IMAGE_UPLOADS_PER_FRAME per frame — log it so "slow open" is
+    // within a per-frame time budget — log it so "slow open" is
     // attributable to icon trickle vs mount/eval.
     let pending = wanted
         .iter()
@@ -386,17 +392,23 @@ fn sync_ui_images(
         })
         .count();
     let sync_started = std::time::Instant::now();
-    let initial_budget = MAX_IMAGE_UPLOADS_PER_FRAME;
-    let mut budget = MAX_IMAGE_UPLOADS_PER_FRAME;
+    if pending > 0 {
+        // One flight wait for the whole batch (was: one per upload).
+        vk.resources.flight(vk.flight_id).wait(None).unwrap();
+    }
+    let mut attempted = 0usize;
     for item in &wanted {
         let src = &item.src;
         if registry.entries.contains_key(src) || registry.failed.contains(src) {
             continue;
         }
-        if budget == 0 {
+        if attempted >= MAX_IMAGE_UPLOADS_PER_FRAME
+            || (attempted > 0
+                && sync_started.elapsed().as_millis() >= IMAGE_SYNC_BUDGET_MS)
+        {
             break;
         }
-        budget -= 1;
+        attempted += 1;
 
         // `block#` previews never touch disk: rasterize from the baked
         // model map + MC pack dir. Failures land in `failed`, so each bad
@@ -420,7 +432,7 @@ fn sync_ui_images(
                     continue;
                 }
             };
-            match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba) {
+            match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba, false) {
                 Some(bindless_id) => {
                     registry.entries.insert(
                         src.clone(),
@@ -458,7 +470,7 @@ fn sync_ui_images(
                     continue;
                 }
             };
-            match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba) {
+            match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba, false) {
                 Some(bindless_id) => {
                     registry.entries.insert(
                         src.clone(),
@@ -484,7 +496,7 @@ fn sync_ui_images(
                 continue;
             }
         };
-        match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba) {
+        match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba, false) {
             Some(bindless_id) => {
                 registry.entries.insert(
                     src.clone(),
@@ -500,7 +512,6 @@ fn sync_ui_images(
             }
         }
     }
-    let attempted = initial_budget - budget;
     if attempted > 0 || pending > 0 {
         bevy_log::debug!(
             target: "ui.perf",

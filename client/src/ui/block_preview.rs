@@ -7,8 +7,17 @@
 //! nearest-neighbor texture sampling. Faces pointing away from the viewer
 //! are culled; quads whose texture file is missing are skipped.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+thread_local! {
+    /// Decoded preview textures shared across `decode_block` calls (the
+    /// per-call cache only dedups within one icon). Keyed by
+    /// `"<pack_dir>|<texture key>"`; cleared wholesale past the cap.
+    static PREVIEW_TEXTURE_CACHE: RefCell<HashMap<String, (u32, u32, Vec<u8>)>> =
+        RefCell::new(HashMap::new());
+}
 
 use bevy_log::debug;
 use image::GenericImageView;
@@ -296,6 +305,30 @@ fn project(c: &[f32; 3]) -> (f32, f32) {
 /// Resolve preview pixels: embedded bbmodel textures first, then the MC
 /// pack files. Results land in the per-call cache the draw loops read.
 fn load_preview_texture(
+    cache: &mut HashMap<String, (u32, u32, Vec<u8>)>,
+    key: &str,
+    pack_dir: &Path,
+    embedded: &HashMap<String, (u32, u32, Vec<u8>)>,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let global_key = format!("{}|{key}", pack_dir.display());
+    if let Some(hit) = PREVIEW_TEXTURE_CACHE.with(|c| c.borrow().get(&global_key).cloned()) {
+        cache.insert(key.to_string(), hit.clone());
+        return Some(hit);
+    }
+    let loaded = load_preview_texture_uncached(cache, key, pack_dir, embedded);
+    if let Some(entry) = &loaded {
+        PREVIEW_TEXTURE_CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() > 8192 {
+                c.clear();
+            }
+            c.insert(global_key, entry.clone());
+        });
+    }
+    loaded
+}
+
+fn load_preview_texture_uncached(
     cache: &mut HashMap<String, (u32, u32, Vec<u8>)>,
     key: &str,
     pack_dir: &Path,
