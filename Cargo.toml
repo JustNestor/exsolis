@@ -1,10 +1,5 @@
 [workspace]
 members = ["common", "server", "client", "crates/fastpak", "crates/tesjit", "crates/tesjit-dwarf", "crates/tesjit-schema"]
-# Scripting-runtime bench runners. Each links a DIFFERENT Lua C library
-# (mlua unifies features per version and mlua-sys declares `links = "lua"`,
-# so two backends can never coexist in one cargo graph). They are excluded
-# from the workspace and run as isolated subprocesses via `just bench-scripting`.
-exclude = ["crates/lua-bench-luajit", "crates/lua-bench-luau", "crates/lua-bench-lua54", "crates/bms-bench"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -46,7 +41,6 @@ rustc-hash = "2.1.3"
 rand = "0.10.2"
 rayon = "1.12.0"
 opensimplex2 = "1.1.0"
-mlua = { version = "*", features = ["luajit", "vendored"] }
 serde = {version = "1.0.229", features = ["derive"]}
 serde_json = "1.0.151"
 toml = "0.8"

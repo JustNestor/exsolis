@@ -46,7 +46,6 @@ bincode.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 serde.workspace = true
-mlua.workspace = true
 
 mimalloc = { workspace = true, optional = true }
 
