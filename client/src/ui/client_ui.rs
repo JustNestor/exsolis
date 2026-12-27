@@ -1,11 +1,14 @@
 // src/ui/client_ui.rs
 
+use std::collections::BTreeMap;
+
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
 use bevy_renet::netcode::{NetcodeClientTransport, NetcodeErrorEvent};
-use exsolis_common::ServerMessage;
+use exsolis_common::{ServerMessage, UiValue};
 
+use super::CONNECTION_STATUS_ID;
 use super::events::LocalUiAction;
 use crate::net::{GameplaySet, IncomingPacket, default_server_addr, start_connection};
 
@@ -29,6 +32,14 @@ const DIRECT_MENU_XML: &str = r##"
           bg="#2a7a4a" hover-bg="#35995c" pressed-bg="#1c5a36">Connect</button>
   <button id="back" on-click="clientui:back" width="280" padding="12"
           bg="#555" hover-bg="#777" pressed-bg="#333">Back</button>
+</div>"##;
+
+const CONNECTION_STATUS_XML: &str = r##"
+<div anchor="center" modal="true" layout="column" width="100%" height="100%"
+     align="center" justify="center" gap="12" bg="#101418ee" font-size="20">
+  <label font-size="28">{{message}}</label>
+  <button id="back" on-click="clientui:back" padding="10"
+          bg="#555" hover-bg="#777" pressed-bg="#333">Back to menu</button>
 </div>"##;
 
 pub struct ClientUiPlugin;
@@ -69,12 +80,29 @@ fn connect(commands: &mut Commands, out: &mut MessageWriter<IncomingPacket>) {
             out.write(IncomingPacket(ServerMessage::UiHide {
                 id: MAIN_MENU.to_owned(),
             }));
+            mount_connection_status(out, "Connecting to server...");
         }
         Err(e) => {
             warn!("connect failed: {e}");
-            mount_main_menu(out);
+            out.write(IncomingPacket(ServerMessage::UiHide {
+                id: MAIN_MENU.to_owned(),
+            }));
+            mount_connection_status(out, &format!("Connection failed: {e}"));
         }
     }
+}
+
+fn mount_connection_status(out: &mut MessageWriter<IncomingPacket>, message: &str) {
+    let state = UiValue::Map(BTreeMap::from([(
+        "message".to_owned(),
+        UiValue::from(message),
+    )]));
+    out.write(IncomingPacket(ServerMessage::UiMount {
+        id: CONNECTION_STATUS_ID.to_owned(),
+        xml: CONNECTION_STATUS_XML.to_owned(),
+        state,
+        version: 1,
+    }));
 }
 
 fn handle_actions(
@@ -86,17 +114,22 @@ fn handle_actions(
         match a.action.as_str() {
             "clientui:standard_server" | "clientui:connect" => connect(&mut commands, &mut out),
             "clientui:direct_connect" => mount(&mut out, DIRECT_MENU_XML),
-            "clientui:back" => mount_main_menu(&mut out),
+            "clientui:back" => {
+                out.write(IncomingPacket(ServerMessage::UiHide {
+                    id: CONNECTION_STATUS_ID.to_owned(),
+                }));
+                mount_main_menu(&mut out);
+            }
             other => warn!("unhandled client ui action `{other}`"),
         }
     }
 }
 
 fn menu_on_net_error(
-    _: On<NetcodeErrorEvent>,
+    error: On<NetcodeErrorEvent>,
     mut commands: Commands,
     mut out: MessageWriter<IncomingPacket>,
 ) {
     commands.remove_resource::<NetcodeClientTransport>();
-    mount_main_menu(&mut out);
+    mount_connection_status(&mut out, &format!("Connection failed: {}", *error));
 }

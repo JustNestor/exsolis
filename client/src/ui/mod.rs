@@ -458,6 +458,8 @@ fn escape_and_cursor(
 
 pub struct UiPlugin;
 
+pub(crate) const CONNECTION_STATUS_ID: &str = "clientui:connection_status";
+
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UiManager>()

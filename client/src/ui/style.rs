@@ -188,6 +188,10 @@ pub fn resolve(kind: WidgetKind, attrs: &Attrs, warnings: &mut Vec<String>) -> R
             flex_shrink: 0.0,
             ..Default::default()
         },
+        WidgetKind::Progress => Node {
+            flex_shrink: 0.0,
+            ..Default::default()
+        },
         WidgetKind::Button => Node {
             flex_direction: FlexDirection::Row,
             align_items: AlignItems::Center,
@@ -250,6 +254,35 @@ pub fn resolve(kind: WidgetKind, attrs: &Attrs, warnings: &mut Vec<String>) -> R
     }
     if let Some(v) = get("width", parse_val, attrs, warnings) {
         node.width = v;
+    }
+    if kind == WidgetKind::Progress {
+        let value = get(
+            "value",
+            |s| s.trim().parse::<f32>().ok().filter(|v| v.is_finite()),
+            attrs,
+            warnings,
+        )
+        .unwrap_or(0.0);
+        let max = match attrs.get("max") {
+            Some(_) => get(
+                "max",
+                |s| {
+                    s.trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                },
+                attrs,
+                warnings,
+            )
+            .unwrap_or(0.0),
+            None => 1.0,
+        };
+        node.width = if max > 0.0 {
+            Val::Percent((value / max).clamp(0.0, 1.0) * 100.0)
+        } else {
+            Val::Percent(0.0)
+        };
     }
     if let Some(v) = get("height", parse_val, attrs, warnings) {
         node.height = v;
@@ -341,7 +374,8 @@ pub fn resolve(kind: WidgetKind, attrs: &Attrs, warnings: &mut Vec<String>) -> R
 
     ResolvedStyle {
         node,
-        bg: get("bg", parse_color, attrs, warnings),
+        bg: get("bg", parse_color, attrs, warnings)
+            .or_else(|| (kind == WidgetKind::Progress).then_some(Color::srgb(0.20, 0.70, 0.35))),
         border_color: get("border-color", parse_color, attrs, warnings),
         color: get("color", parse_color, attrs, warnings),
         font_size: get(
@@ -467,6 +501,28 @@ mod tests {
         assert!(!res.virtual_enabled);
         assert_eq!(res.virtual_item_height, Some(52.0));
         assert_eq!(res.virtual_overscan, Some(3));
+    }
+
+    #[test]
+    fn progress_width_is_clamped_to_its_maximum() {
+        let mut attrs = Attrs::new();
+        attrs.insert("value".to_owned(), "15".to_owned());
+        attrs.insert("max".to_owned(), "10".to_owned());
+        let mut warnings = Vec::new();
+        let res = resolve(WidgetKind::Progress, &attrs, &mut warnings);
+        assert_eq!(res.node.width, Val::Percent(100.0));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn progress_with_invalid_max_has_zero_width() {
+        let mut attrs = Attrs::new();
+        attrs.insert("value".to_owned(), "4".to_owned());
+        attrs.insert("max".to_owned(), "0".to_owned());
+        let mut warnings = Vec::new();
+        let res = resolve(WidgetKind::Progress, &attrs, &mut warnings);
+        assert_eq!(res.node.width, Val::Percent(0.0));
+        assert_eq!(warnings.len(), 1);
     }
 }
 

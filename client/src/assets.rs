@@ -17,14 +17,22 @@ use std::{
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
-use exsolis_common::{AssetHash, ClientMessage, ServerMessage};
+use exsolis_common::{AssetHash, ClientMessage, ServerMessage, UiPatchOp, UiValue};
 use fastpack::{OpenOptions, Pak};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::net::{self, IncomingPacket, OutgoingPacket};
 
 const ASSET_SYNC_UI_ID: &str = "clientui:asset_sync";
-const ASSET_SYNC_UI_XML: &str = r##"<div anchor="center" modal="true" layout="column" align="center" justify="center" width="100%" height="100%" bg="#101418ee"><label font-size="28">Synchronizing assets...</label></div>"##;
+const ASSET_SYNC_UI_XML: &str = r##"
+<div anchor="center" modal="true" layout="column" align="center" justify="center"
+     width="100%" height="100%" gap="12" bg="#101418ee">
+  <label font-size="28">{{message}}</label>
+  <div layout="row" width="420" height="12" bg="#29323b" radius="6" overflow="hidden">
+    <progress value="{{value}}" max="{{total}}" height="100%" radius="6" bg="#55c878"/>
+  </div>
+  <label font-size="16">{{transfer}}</label>
+</div>"##;
 
 pub type LoadedAsset = Arc<dyn Any + Send + Sync>;
 type Loaded = LoadedAsset;
@@ -37,6 +45,70 @@ pub struct AssetHandlerRegistry {
     pending_load: std::collections::HashSet<String>,
 }
 
+
+fn asset_progress_state(message: &str, downloaded: u64, total: Option<u64>) -> UiValue {
+    UiValue::Map(asset_progress_values(message, downloaded, total))
+}
+
+fn asset_progress_values(
+    message: &str,
+    downloaded: u64,
+    total: Option<u64>,
+) -> std::collections::BTreeMap<String, UiValue> {
+    std::collections::BTreeMap::from([
+        ("message".to_owned(), UiValue::from(message)),
+        (
+            "value".to_owned(),
+            UiValue::from(if total.is_some() {
+                downloaded as i64
+            } else {
+                0
+            }),
+        ),
+        ("total".to_owned(), UiValue::from(total.unwrap_or(1) as i64)),
+        (
+            "transfer".to_owned(),
+            UiValue::from(match total {
+                Some(total) => format!(
+                    "{} / {}",
+                    format_asset_size(downloaded),
+                    format_asset_size(total)
+                ),
+                None => format!("{} / size unknown", format_asset_size(downloaded)),
+            }),
+        ),
+    ])
+}
+
+fn patch_asset_progress(
+    commands: &mut Commands,
+    message: &str,
+    downloaded: u64,
+    total: Option<u64>,
+) {
+    commands.write_message(IncomingPacket(ServerMessage::UiPatch {
+        id: ASSET_SYNC_UI_ID.to_owned(),
+        patches: asset_progress_values(message, downloaded, total)
+            .into_iter()
+            .map(|(path, value)| UiPatchOp::Set { path, value })
+            .collect(),
+        version: 2,
+    }));
+}
+
+fn format_asset_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
 impl AssetHandlerRegistry {
     /// Register a decoder/loader for an extension such as `png`, `wgsl`, or `ogg`.
     /// Its returned value is retained until application shutdown, providing the
@@ -86,6 +158,7 @@ enum AssetJob {
 
 enum WorkerEvent {
     NeedAssets(Vec<AssetHash>),
+    Progress { downloaded: u64, total: Option<u64> },
     SyncReady(Vec<AssetHash>),
     Updated(Vec<AssetHash>),
     Failed(String),
@@ -468,14 +541,18 @@ fn handle_server_asset_messages(
                 commands.write_message(IncomingPacket(ServerMessage::UiMount {
                     id: ASSET_SYNC_UI_ID.to_owned(),
                     xml: ASSET_SYNC_UI_XML.to_owned(),
-                    state: exsolis_common::UiValue::object(),
+                    state: asset_progress_state("Checking asset cache...", 0, None),
                     version: 1,
+                }));
+                commands.write_message(IncomingPacket(ServerMessage::UiHide {
+                    id: crate::ui::CONNECTION_STATUS_ID.to_owned(),
                 }));
                 let _ = queue.jobs.send(AssetJob::Manifest(assets.clone()));
             }
             ServerMessage::AssetDownload { url, assets }
             | ServerMessage::AssetUpdate { url, assets } => {
                 let is_update = matches!(&packet.0, ServerMessage::AssetUpdate { .. });
+                patch_asset_progress(&mut commands, "Downloading assets...", 0, None);
                 let _ = queue.jobs.send(AssetJob::Download {
                     url: url.clone(),
                     assets: assets.clone(),
@@ -568,7 +645,7 @@ fn asset_worker(
                 url,
                 assets,
                 update,
-            } => match fetch_merge_extract(&url, &assets, &paths) {
+            } => match fetch_merge_extract(&url, &assets, &paths, &events) {
                 Ok(()) if update => WorkerEvent::Updated(assets),
                 Ok(()) => {
                     let assets = if active_manifest.is_empty() {
@@ -601,9 +678,13 @@ fn poll_workers(
     while let Ok(event) = receiver.try_recv() {
         match event {
             WorkerEvent::NeedAssets(assets) => {
+                patch_asset_progress(&mut commands, "Requesting missing assets...", 0, None);
                 outgoing.write(OutgoingPacket::reliable(ClientMessage::AssetRequest {
                     assets,
                 }));
+            }
+            WorkerEvent::Progress { downloaded, total } => {
+                patch_asset_progress(&mut commands, "Downloading assets...", downloaded, total);
             }
             WorkerEvent::SyncReady(assets) => {
                 let mut loaded_paths = load_pending_assets(&assets, &paths, &mut handlers);
@@ -897,10 +978,11 @@ fn fetch_merge_extract(
     url: &str,
     expected: &[AssetHash],
     paths: &AssetCachePaths,
+    events: &mpsc::Sender<WorkerEvent>,
 ) -> Result<(), String> {
     let mut last_error = String::new();
     for attempt in 0..5 {
-        match fetch_merge_extract_once(url, expected, paths) {
+        match fetch_merge_extract_once(url, expected, paths, events) {
             Ok(()) => return Ok(()),
             Err(e) => {
                 last_error = e;
@@ -915,6 +997,7 @@ fn fetch_merge_extract_once(
     url: &str,
     expected: &[AssetHash],
     paths: &AssetCachePaths,
+    events: &mpsc::Sender<WorkerEvent>,
 ) -> Result<(), String> {
     let response = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
@@ -926,17 +1009,13 @@ fn fetch_merge_extract_once(
         .error_for_status()
         .map_err(|e| e.to_string())?;
     const MAX_PAK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-    if response
-        .content_length()
-        .is_some_and(|len| len > MAX_PAK_BYTES)
-    {
+    let content_length = response.content_length();
+    if content_length.is_some_and(|len| len > MAX_PAK_BYTES) {
         return Err("downloaded pak exceeds 2 GiB limit".into());
     }
-    let mut bytes = Vec::new();
-    response
-        .take(MAX_PAK_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    let total = content_length.filter(|len| *len > 0);
+    let response = response.take(MAX_PAK_BYTES + 1);
+    let bytes = read_download_body(response, total, events)?;
     if bytes.len() as u64 > MAX_PAK_BYTES {
         return Err("downloaded pak exceeds 2 GiB limit".into());
     }
@@ -987,6 +1066,35 @@ fn fetch_merge_extract_once(
     })();
     let _ = fs::remove_file(delta_path);
     result
+}
+
+fn read_download_body(
+    mut response: impl Read,
+    total: Option<u64>,
+    events: &mpsc::Sender<WorkerEvent>,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 64 * 1024];
+    let mut last_report = std::time::Instant::now();
+    loop {
+        let read = response.read(&mut chunk).map_err(|e| e.to_string())?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if last_report.elapsed() >= std::time::Duration::from_millis(100) {
+            let _ = events.send(WorkerEvent::Progress {
+                downloaded: bytes.len() as u64,
+                total,
+            });
+            last_report = std::time::Instant::now();
+        }
+    }
+    let _ = events.send(WorkerEvent::Progress {
+        downloaded: bytes.len() as u64,
+        total,
+    });
+    Ok(bytes)
 }
 
 fn write_atomic(destination: &Path, data: &[u8]) -> Result<(), String> {
@@ -1144,5 +1252,32 @@ mod tests {
         reconcile_extracted(&paths, std::slice::from_ref(&asset)).unwrap();
         assert!(paths.extracted.join("textures/test.png").is_file());
         let _ = fs::remove_dir_all(paths.blobs.parent().unwrap());
+    }
+
+    #[test]
+    fn download_reader_reports_received_bytes_and_total() {
+        let (sender, receiver) = mpsc::channel();
+        let content = b"asset pak";
+
+        let bytes = read_download_body(&content[..], Some(content.len() as u64), &sender).unwrap();
+
+        assert_eq!(bytes, content);
+        match receiver.try_recv().unwrap() {
+            WorkerEvent::Progress { downloaded, total } => {
+                assert_eq!(downloaded, content.len() as u64);
+                assert_eq!(total, Some(content.len() as u64));
+            }
+            _ => panic!("download reader must report transfer progress"),
+        }
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn progress_state_shows_bytes_when_total_is_unknown() {
+        let state = asset_progress_values("Downloading assets...", 1536, None);
+
+        assert_eq!(state["transfer"], UiValue::from("1.5 KiB / size unknown"));
+        assert_eq!(state["value"], UiValue::from(0));
+        assert_eq!(state["total"], UiValue::from(1));
     }
 }
