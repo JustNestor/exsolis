@@ -298,9 +298,6 @@ impl BevyWorld {
     }
 }
 
-// ── bevy_mod_scripting lives in crates/bms-bench ────────────────────────
-// (isolated graph: its mlua 0.11 would collide with this workspace's
-// mlua 0.12 at resolve time — mlua-sys `links = "lua"`).
 
 // ── criterion groups ──────────────────────────────────────────────────
 
