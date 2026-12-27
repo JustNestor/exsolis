@@ -39,17 +39,13 @@ impl Plugin for UiPlugin {
             .init_resource::<OpenScreens>()
             .init_resource::<crate::ui_state::UiStateStore>()
             .add_systems(Update, dispatch_ui_packets.in_set(GameplaySet))
-            // Needs to observe this frame's `UiMount`/`UiHide` traffic
-            // (queued by scripting's `drain_script_requests`) before
-            // `net::flush_outgoing` drains the same queue. See the fix in
-            // `scripting.rs::ScriptingPlugin` — `drain_script_requests` is
-            // now explicitly `.before(net::flush_outgoing)`, so anchoring
-            // to it here (rather than trusting transitive ordering through
-            // `GameplaySet`) is guaranteed correct.
+            // Needs to observe this frame's UiMount/UiHide traffic
+            // (queued by script drain) before net::flush_outgoing drains
+            // the same queue.
             .add_systems(
                 Update,
                 track_open_screens
-                    .after(crate::scripting::drain_script_requests)
+                    .after(crate::ts_backend::ts_drain_system)
                     .before(crate::net::flush_outgoing),
             )
             .add_systems(

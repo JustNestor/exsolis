@@ -4,12 +4,11 @@ use crate::interaction::{
     BreakBlockRequested, PlaceBlockRequested, SelectHotbarRequested, UseBlockRequested,
 };
 use crate::net::{IncomingPacket, OutgoingPacket};
-use crate::scripting::KeybindActionRequested;
 
 use super::*;
 use bevy_ecs::message::Message;
 use chunks::{PlayerPosition, RenderDistanceRequested};
-use exsolis_common::{BlockRegistry, EntityKind, EntityState, SPAWN_POS};
+use exsolis_common::{BlockRegistry, EntityKind, EntityState, KeybindState, SPAWN_POS};
 use glam::Vec3;
 use movement::{PlayerInput, PlayerLook, PositionSync};
 use std::collections::HashSet;
@@ -25,6 +24,7 @@ impl Plugin for EventsPlugin {
             .add_message::<ChatMessage>()
             .add_message::<RenderDistanceRequested>()
             .add_message::<CreativeGiveRequested>()
+            .add_message::<KeybindActionRequested>()
             .add_systems(
                 Update,
                 (dispatch_incoming, handle_player_join)
@@ -37,6 +37,13 @@ impl Plugin for EventsPlugin {
 
 #[derive(Message)]
 pub struct PlayerMoved(pub Vec3);
+
+#[derive(Message)]
+pub struct KeybindActionRequested {
+    pub player_id: PlayerId,
+    pub id: String,
+    pub state: KeybindState,
+}
 
 #[derive(Message)]
 pub struct PlayerJoined(pub PlayerId);

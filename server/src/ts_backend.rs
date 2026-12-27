@@ -3452,7 +3452,7 @@ fn apply_player_positions(
 
 /// Apply what the TS mods queued, through the same translator the Lua bridge
 /// uses.
-fn ts_drain_system(
+pub(crate) fn ts_drain_system(
     runtime: Res<TsRuntime>,
     commands: Commands,
     world: ResMut<ChunkWorld>,
@@ -3596,7 +3596,7 @@ pub fn ts_forward_ui_action(
 }
 
 pub fn ts_forward_keybind_action(
-    mut events: MessageReader<crate::scripting::KeybindActionRequested>,
+    mut events: MessageReader<crate::events::KeybindActionRequested>,
     runtime: Res<TsRuntime>,
 ) {
     for ev in events.read() {
