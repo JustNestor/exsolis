@@ -181,16 +181,7 @@ pub(crate) fn flush_outgoing(
     mut outgoing: MessageReader<OutgoingPacket>,
 ) {
     for packet in outgoing.read() {
-        if let Payload::Msg(ServerMessage::UiMount { id, xml, state }) = &packet.payload {
-            debug!(
-                target: "inventory.trace",
-                target_player = ?packet.target,
-                screen = %id,
-                xml_bytes = xml.len(),
-                state_bytes = bincode::serialized_size(state).unwrap_or_default(),
-                "server flushing UiMount packet"
-            );
-        }
+        let serialize_started = std::time::Instant::now();
         let bytes = match &packet.payload {
             Payload::Bytes(bytes) => bytes.clone(),
             Payload::Msg(msg) => match bincode::serialize(msg) {
@@ -201,6 +192,18 @@ pub(crate) fn flush_outgoing(
                 }
             },
         };
+        if let Payload::Msg(ServerMessage::UiMount { id, xml, .. }) = &packet.payload {
+            debug!(
+                target: "inventory.trace",
+                target_player = ?packet.target,
+                screen = %id,
+                xml_bytes = xml.len(),
+                packet_bytes = bytes.len(),
+                serialize_ms = serialize_started.elapsed().as_secs_f64() * 1000.0,
+                at_ms = exsolis_common::epoch_ms(),
+                "server flushing UiMount packet"
+            );
+        }
 
         match packet.target {
             SendTarget::One(player_id) => {

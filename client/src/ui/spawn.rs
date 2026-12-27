@@ -328,6 +328,7 @@ pub fn sync_virtual_list_windows(
     children_q: Query<&Children>,
 ) {
     for (entity, element, virt, vchildren, mut state, children) in &mut lists {
+        let _materialize_started = std::time::Instant::now();
         if virt.item_height <= 0.0 {
             continue;
         }
@@ -426,6 +427,9 @@ pub fn sync_virtual_list_windows(
                 end = state.end,
                 total = state.total,
                 generation = state.generation,
+                defs = vchildren.defs.len(),
+                materialize_ms = _materialize_started.elapsed().as_secs_f64() * 1000.0,
+                at_ms = exsolis_common::epoch_ms(),
                 "ui virtual window materialized"
             );
         }

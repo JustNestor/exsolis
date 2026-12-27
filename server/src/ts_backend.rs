@@ -1619,18 +1619,23 @@ extern "C" fn host_ui_mount(player_id: i64, id: i64, xml: i64, state_json: i64) 
         warn!("ts mod: ui_mount bad player id");
         return;
     };
+    let parse_started = std::time::Instant::now();
+    let state = parse_ui_value(&state_json);
     debug!(
+        target: "ui.perf",
         player = ?player_id,
         screen = %id,
         xml_bytes = xml.len(),
         state_bytes = state_json.len(),
+        parse_ms = parse_started.elapsed().as_secs_f64() * 1000.0,
+        at_ms = exsolis_common::epoch_ms(),
         "ts mod queued ui_mount"
     );
     queue(ScriptRequest::UiMount {
         player_id,
         id,
         xml,
-        state: parse_ui_value(&state_json),
+        state,
     });
 }
 
@@ -2230,6 +2235,7 @@ extern "C" fn host_inventory_held_item_json(player: i64) -> i64 {
 }
 
 extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
+    let build_started = std::time::Instant::now();
     let player = unsafe { ts_str(player) };
     let s = TS_INV_DATA.with(|inv_m| {
         let inv_m = inv_m.borrow();
@@ -2299,6 +2305,19 @@ extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
         })
         .to_string()
     });
+    // Full creative catalog (2000+ cells) is rebuilt + JSON-serialized on
+    // every mount; this is the server-side cost the client eval savings
+    // cannot hide.
+    let catalog_len = TS_BLOCK_CATALOG.with(|cat| cat.borrow().len());
+    debug!(
+        target: "ui.perf",
+        player = %player,
+        catalog_len,
+        json_bytes = s.len(),
+        build_ms = build_started.elapsed().as_secs_f64() * 1000.0,
+        at_ms = exsolis_common::epoch_ms(),
+        "built inventory ui state json"
+    );
     tesjit::runtime::host_string(&s)
 }
 
@@ -3476,11 +3495,13 @@ pub fn ts_forward_keybind_action(
 ) {
     for ev in events.read() {
         let pressed = matches!(ev.state, exsolis_common::KeybindState::Pressed);
+        let dispatch_started = std::time::Instant::now();
         debug!(
             target: "inventory.trace",
             player = ?ev.player_id,
             bind = %ev.id,
             pressed,
+            at_ms = exsolis_common::epoch_ms(),
             "server forwarded keybind action to TS"
         );
         runtime.dispatch(
@@ -3490,6 +3511,17 @@ pub fn ts_forward_keybind_action(
                 HostArg::Str(ev.id.clone()),
                 HostArg::Bool(pressed),
             ],
+        );
+        // Includes host_inventory_ui_state_json + host_ui_mount queueing when
+        // the TS handler mounts the inventory on release.
+        debug!(
+            target: "inventory.trace",
+            player = ?ev.player_id,
+            bind = %ev.id,
+            pressed,
+            dispatch_ms = dispatch_started.elapsed().as_secs_f64() * 1000.0,
+            at_ms = exsolis_common::epoch_ms(),
+            "server finished TS keybind dispatch"
         );
     }
 }

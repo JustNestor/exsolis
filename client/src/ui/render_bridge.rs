@@ -375,6 +375,18 @@ fn sync_ui_images(
         Format::R8G8B8A8_UNORM
     };
 
+    // Pending = referenced srcs not yet registered/failed. On a cold
+    // inventory open this is every visible creative icon (~90-100), drained
+    // at MAX_IMAGE_UPLOADS_PER_FRAME per frame — log it so "slow open" is
+    // attributable to icon trickle vs mount/eval.
+    let pending = wanted
+        .iter()
+        .filter(|item| {
+            !registry.entries.contains_key(&item.src) && !registry.failed.contains(&item.src)
+        })
+        .count();
+    let sync_started = std::time::Instant::now();
+    let initial_budget = MAX_IMAGE_UPLOADS_PER_FRAME;
     let mut budget = MAX_IMAGE_UPLOADS_PER_FRAME;
     for item in &wanted {
         let src = &item.src;
@@ -488,6 +500,17 @@ fn sync_ui_images(
             }
         }
     }
+    let attempted = initial_budget - budget;
+    if attempted > 0 || pending > 0 {
+        bevy_log::debug!(
+            target: "ui.perf",
+            pending,
+            attempted,
+            sync_ms = sync_started.elapsed().as_secs_f64() * 1000.0,
+            at_ms = exsolis_common::epoch_ms(),
+            "ui image sync"
+        );
+    }
 }
 
 // ------------------------------------------------------------------ extract
@@ -572,6 +595,17 @@ fn extract_ui(
     if instances.len() != draw_list.instances.len() || instances != draw_list.instances {
         draw_list.instances = instances;
         draw_list.generation = draw_list.generation.wrapping_add(1);
+        // First generation bump after a mount = first frame the screen can
+        // actually appear. Compare `at_ms` against the `ui mounted` line:
+        // a gap here (closed by an unrelated input/movement frame) is the
+        // "inventory only opens when I press space" signature.
+        bevy_log::debug!(
+            target: "ui.perf",
+            instances = draw_list.instances.len(),
+            generation = draw_list.generation,
+            at_ms = exsolis_common::epoch_ms(),
+            "ui extract: draw list changed"
+        );
     }
 }
 

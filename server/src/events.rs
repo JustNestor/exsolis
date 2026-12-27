@@ -241,7 +241,14 @@ pub fn dispatch_incoming(
 ) {
     for packet in incoming.read() {
         let client_id = packet.player_id;
-        debug!("Recived packet {:?} from player {}", packet.msg, client_id);
+        // Per-tick MoveAndLook/Look and keybind packets would bury the
+        // inventory trace lines; keybind gets its own traced log below.
+        match &packet.msg {
+            ClientMessage::MoveAndLook { .. }
+            | ClientMessage::Look { .. }
+            | ClientMessage::KeybindAction { .. } => {}
+            _ => debug!("Recived packet {:?} from player {}", packet.msg, client_id),
+        }
 
         match &packet.msg {
             ClientMessage::MoveAndLook {
@@ -312,6 +319,14 @@ pub fn dispatch_incoming(
                 });
             }
             ClientMessage::KeybindAction { id, state } => {
+                debug!(
+                    target: "inventory.trace",
+                    player = ?client_id,
+                    bind = %id,
+                    state = ?state,
+                    at_ms = exsolis_common::epoch_ms(),
+                    "server received keybind action"
+                );
                 keybind_actions.write(KeybindActionRequested {
                     id: id.clone(),
                     state: *state,

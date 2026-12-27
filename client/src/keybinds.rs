@@ -90,6 +90,7 @@ fn process_keybind_input(
                 target: "inventory.trace",
                 bind = %entry.id,
                 state = "pressed",
+                at_ms = exsolis_common::epoch_ms(),
                 "keybind input detected"
             );
             outgoing.write(crate::net::OutgoingPacket::reliable(
@@ -103,6 +104,7 @@ fn process_keybind_input(
                 target: "inventory.trace",
                 bind = %entry.id,
                 state = "released",
+                at_ms = exsolis_common::epoch_ms(),
                 "keybind input detected"
             );
             outgoing.write(crate::net::OutgoingPacket::reliable(

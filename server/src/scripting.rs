@@ -2077,13 +2077,24 @@ pub(crate) fn apply_script_requests(
                     warn!("scripting: ui_mount: xml too large for {id}");
                     continue;
                 }
+                let mount_started = std::time::Instant::now();
                 debug!(
+                    target: "inventory.trace",
                     player = ?player_id,
                     screen = %id,
                     xml_bytes = xml.len(),
+                    at_ms = exsolis_common::epoch_ms(),
                     "scripting: emitting UiMount"
                 );
-                ui_state.mount(&mut outgoing, player_id, id, xml, state);
+                ui_state.mount(&mut outgoing, player_id, &id, xml, state);
+                debug!(
+                    target: "inventory.trace",
+                    player = ?player_id,
+                    screen = %id,
+                    mount_ms = mount_started.elapsed().as_secs_f64() * 1000.0,
+                    at_ms = exsolis_common::epoch_ms(),
+                    "scripting: UiMount emitted to outbox"
+                );
             }
             ScriptRequest::UiPatch {
                 player_id,

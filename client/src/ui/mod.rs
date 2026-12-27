@@ -304,6 +304,7 @@ impl UiManager {
             total_ms = total_started.elapsed().as_secs_f64() * 1000.0,
             eval_nodes,
             cache_hit = false,
+            at_ms = exsolis_common::epoch_ms(),
             "ui mounted"
         );
     }
@@ -1094,7 +1095,13 @@ fn handle_ui_packets(
                 let _span = tracing::info_span!("ui.packet.mount", screen = %id).entered();
                 let total_started = Instant::now();
                 let xml_bytes = xml.len();
+                let stats_started = Instant::now();
                 let (state_nodes, state_arrays, state_maps) = runtime::ui_value_stats(state);
+                let stats_ms = stats_started.elapsed().as_secs_f64() * 1000.0;
+                // The cache-hit equality below also walks the full state
+                // (2000+ creative items); time both walks so a slow reopen
+                // is attributable instead of blamed on eval.
+                let _ = stats_ms;
 
                 if ui.cached_xml(id) == Some(xml.as_str()) {
                     if !ui.roots.contains_key(id) && ui.roots.len() >= UI_MAX_OPEN {
@@ -1102,10 +1109,13 @@ fn handle_ui_packets(
                         continue;
                     }
                     if let Some(mut cached) = ui.take_cached_for_restore(&mut commands, id) {
-                        if cached.runtime.state == *state {
+                        let eq_started = Instant::now();
+                        let state_equal = cached.runtime.state == *state;
+                        let state_eq_ms = eq_started.elapsed().as_secs_f64() * 1000.0;
+                        if state_equal {
                             if let Some(old_eval) = cached.runtime.eval_root.clone() {
                                 ui.activate_restored(id, xml, cached, old_eval);
-                                info!(target: "ui.perf", screen = %id, xml_bytes, state_nodes, state_arrays, state_maps, eval_ms = 0.0, reconcile_ms = 0.0, total_ms = total_started.elapsed().as_secs_f64() * 1000.0, eval_nodes = 0, cache_hit = true, "ui mounted (cache hit, state unchanged)");
+                                info!(target: "ui.perf", screen = %id, xml_bytes, state_nodes, state_arrays, state_maps, stats_ms, state_eq_ms, eval_ms = 0.0, reconcile_ms = 0.0, total_ms = total_started.elapsed().as_secs_f64() * 1000.0, eval_nodes = 0, cache_hit = true, at_ms = exsolis_common::epoch_ms(), "ui mounted (cache hit, state unchanged)");
                                 continue;
                             }
                         }
@@ -1133,7 +1143,7 @@ fn handle_ui_packets(
                         if let Some(old_eval) = old_eval {
                             if old_eval == new_eval {
                                 ui.activate_restored(id, xml, cached, new_eval);
-                                info!(target: "ui.perf", screen = %id, xml_bytes, state_nodes, state_arrays, state_maps, eval_ms, reconcile_ms = 0.0, total_ms = total_started.elapsed().as_secs_f64() * 1000.0, eval_nodes, cache_hit = true, "ui mounted (cache hit, no-op)");
+                                info!(target: "ui.perf", screen = %id, xml_bytes, state_nodes, state_arrays, state_maps, stats_ms, eval_ms, reconcile_ms = 0.0, total_ms = total_started.elapsed().as_secs_f64() * 1000.0, eval_nodes, cache_hit = true, at_ms = exsolis_common::epoch_ms(), "ui mounted (cache hit, no-op)");
                                 continue;
                             }
 
@@ -1252,6 +1262,7 @@ fn handle_ui_packets(
                                     total_ms = total_started.elapsed().as_secs_f64() * 1000.0,
                                     eval_nodes,
                                     cache_hit = true,
+                                    at_ms = exsolis_common::epoch_ms(),
                                     "ui mounted (cache hit)"
                                 );
                                 continue;
@@ -1700,6 +1711,7 @@ fn handle_virtual_scroll_range_changes(
                 eval_ms,
                 reconcile_ms = reconcile_started.elapsed().as_secs_f64() * 1000.0,
                 reason = "scroll_range",
+                at_ms = exsolis_common::epoch_ms(),
                 "ui virtual window reconciled"
             );
         } else {

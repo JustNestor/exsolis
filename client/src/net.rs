@@ -102,20 +102,30 @@ fn drain_incoming(mut client: ResMut<RenetClient>, mut incoming: MessageWriter<I
     }
     for channel in INCOMING_CHANNELS {
         while let Some(bytes) = client.receive_message(channel) {
+            let deser_started = std::time::Instant::now();
             match bincode::deserialize::<ServerMessage>(&bytes) {
                 Ok(msg) => {
-                    if let ServerMessage::UiMount { id, xml, state } = &msg {
+                    let deser_ms = deser_started.elapsed().as_secs_f64() * 1000.0;
+                    if let ServerMessage::UiMount { id, xml, .. } = &msg {
                         bevy_log::debug!(
                             target: "inventory.trace",
                             screen = %id,
                             xml_bytes = xml.len(),
-                            state_bytes = bincode::serialized_size(state).unwrap_or_default(),
+                            packet_bytes = bytes.len(),
+                            deser_ms,
+                            at_ms = exsolis_common::epoch_ms(),
                             "client received UiMount packet"
                         );
                     }
-                    if let ServerMessage::ChunkData { .. } = msg {
-                    } else {
-                        debug!("incoming packet {:?}", msg);
+                    // Never Debug-format UiMount/UiPatch/ChunkData in full: the
+                    // inventory mount state is 2000+ items, and formatting it
+                    // on the receive path costs more than the mount itself
+                    // when debug logging is on.
+                    match &msg {
+                        ServerMessage::UiMount { .. }
+                        | ServerMessage::UiPatch { .. }
+                        | ServerMessage::ChunkData { .. } => {}
+                        _ => debug!("incoming packet {:?}", msg),
                     }
                     if is_spoofed_loopback(&msg) {
                         warn!("server tried to use reserved clientui: id, dropping");
@@ -141,7 +151,17 @@ fn flush_outgoing(mut client: ResMut<RenetClient>, mut outgoing: MessageReader<O
             // Still consume so a reconnect doesn't flush stale break/move packets.
             continue;
         }
-        debug!("outgoing packet {:?}", packet.msg);
+        if let ClientMessage::KeybindAction { id, state } = &packet.msg {
+            bevy_log::debug!(
+                target: "inventory.trace",
+                bind = %id,
+                state = ?state,
+                at_ms = exsolis_common::epoch_ms(),
+                "client flushing keybind packet"
+            );
+        } else {
+            debug!("outgoing packet {:?}", packet.msg);
+        }
         match bincode::serialize(&packet.msg) {
             Ok(bytes) => client.send_message(packet.channel, bytes),
             Err(e) => warn!("failed to serialize client packet: {e}"),

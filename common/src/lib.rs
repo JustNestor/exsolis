@@ -20,6 +20,15 @@ pub const PROTOCOL_ID: u64 = 6;
 pub const SERVER_ADDR: &str = "127.0.0.1:5000";
 pub const TICK_RATE: f32 = 20.0;
 
+/// Wall-clock epoch milliseconds, for correlating `inventory.trace` /
+/// `ui.perf` log lines across the client and server processes (same host).
+pub fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
 /// Where players spawn, shared by server and client so they can't drift.
 /// Terrain surface tops out around y=24, so this is just above ground.
 pub const SPAWN_POS: [f32; 3] = [0.0, 28.0, 0.0];

@@ -89,6 +89,7 @@ impl ScreenRuntime {
             vfor_cache_entries = self.vfor_cache.len(),
             windowed_vfor_nodes_materialized = stats.windowed_vfor_nodes_materialized,
             windowed_vfor_total_items = stats.windowed_vfor_total_items,
+            at_ms = exsolis_common::epoch_ms(),
             "ui evaluate"
         );
         Ok(root)

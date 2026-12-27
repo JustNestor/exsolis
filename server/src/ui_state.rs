@@ -117,6 +117,7 @@ impl UiStateStore {
         xml: impl Into<String>,
         state: UiValue,
     ) {
+        let mount_started = Instant::now();
         let id = id.into();
         let xml = xml.into();
         let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
@@ -129,6 +130,8 @@ impl UiStateStore {
             state_nodes,
             state_arrays,
             state_maps,
+            elapsed_ms = mount_started.elapsed().as_secs_f64() * 1000.0,
+            at_ms = exsolis_common::epoch_ms(),
             "UiStateStore mount"
         );
         outgoing.write(OutgoingPacket::to(
