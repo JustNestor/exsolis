@@ -1392,7 +1392,7 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
                         &[(&Ty::Str, l), (&Ty::Str, r)],
                         &Ty::Bool,
                     );
-                    b.ins().icmp_imm_s(IntCC::Equal, eq, 1)
+                    b.ins().icmp_imm_s(IntCC::NotEqual, eq, 1)
                 }
                 _ => unreachable!("checker rejected {op:?} on string"),
             },

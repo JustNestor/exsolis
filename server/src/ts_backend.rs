@@ -4525,6 +4525,75 @@ mod tests {
         // hang here, and a trap is logged, not fatal).
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn keybind_dispatch_reaches_handler_with_current_args() {
+        // Live bug: inventory mounted on the *next* keybind release
+        // (example:fly/Space) instead of on inv:toggle release — as if the
+        // handler saw the previous dispatch's id. Mirror the live sequence.
+        let dir = mods_dir(&[(
+            "inv.ts",
+            r#"
+            declare function ui_mount(player_id: string, id: string, xml: string, state_json: string): void;
+            declare function ui_is_open(player_id: string, id: string): boolean;
+            export function on_keybind_action(player_id: string, id: string, pressed: boolean): void {
+              if (id != "inv:toggle") { return; }
+              if (pressed) { return; }
+              if (ui_is_open(player_id, "inv")) { return; }
+              ui_mount(player_id, "inv", "<div/>", "{}");
+            }
+            "#,
+        )]);
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        PullCtx {
+            positions: positions(),
+            world: std::ptr::null(),
+            bevy_world: std::ptr::null(),
+            rows: RowsView::default(),
+            components: HashMap::new(),
+            packers: QueryPackRegistry::engine_defaults(),
+        }
+        .install();
+
+        let drain_mounts = |runtime: &TsRuntime| -> Vec<String> {
+            runtime
+                .outbox()
+                .lock()
+                .unwrap()
+                .drain(..)
+                .filter_map(|r| match r {
+                    crate::scripting::ScriptRequest::UiMount { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let sent = |runtime: &TsRuntime, id: &str, pressed: bool| {
+            runtime.dispatch(
+                "keybind_action",
+                &[
+                    HostArg::Str("42".to_owned()),
+                    HostArg::Str(id.to_owned()),
+                    HostArg::Bool(pressed),
+                ],
+            );
+            drain_mounts(runtime)
+        };
+
+        assert!(sent(&runtime, "inv:toggle", true).is_empty(), "press must not mount");
+        assert_eq!(
+            sent(&runtime, "inv:toggle", false),
+            vec!["inv".to_string()],
+            "release must mount"
+        );
+        assert!(sent(&runtime, "example:fly", true).is_empty());
+        assert!(
+            sent(&runtime, "example:fly", false).is_empty(),
+            "unrelated release must not mount inventory"
+        );
+        PullCtx::uninstall();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Host-side view of `field_offset`, for tests (the host functions are
