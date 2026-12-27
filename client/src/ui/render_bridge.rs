@@ -392,10 +392,17 @@ fn sync_ui_images(
         })
         .count();
     let sync_started = std::time::Instant::now();
-    if pending > 0 {
-        // One flight wait for the whole batch (was: one per upload).
-        vk.resources.flight(vk.flight_id).wait(None).unwrap();
+
+    struct PendingUpload {
+        src: String,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        image_id: Id<vulkano::image::Image>,
+        staging_id: Id<vulkano::buffer::Buffer>,
     }
+
+    let mut pending_uploads: Vec<PendingUpload> = Vec::new();
     let mut attempted = 0usize;
     for item in &wanted {
         let src = &item.src;
@@ -413,7 +420,7 @@ fn sync_ui_images(
         // `block#` previews never touch disk: rasterize from the baked
         // model map + MC pack dir. Failures land in `failed`, so each bad
         // src warns exactly once and is never retried.
-        if let Some(name) = src.strip_prefix("block#") {
+        let decoded = if let Some(name) = src.strip_prefix("block#") {
             let Some(m) = mc.as_ref() else {
                 bevy_log::warn!("ui img `{src}`: no MC pack for block preview");
                 registry.failed.insert(src.clone());
@@ -424,34 +431,15 @@ fn sync_ui_images(
                 registry.failed.insert(src.clone());
                 continue;
             };
-            let decoded = match img_assets::decode_block(name, &m.baked, pack_dir, &m.embedded) {
+            match img_assets::decode_block(name, &m.baked, pack_dir, &m.embedded) {
                 Ok(d) => d,
                 Err(e) => {
                     bevy_log::warn!("ui img `{src}`: {e}");
                     registry.failed.insert(src.clone());
                     continue;
                 }
-            };
-            match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba, false) {
-                Some(bindless_id) => {
-                    registry.entries.insert(
-                        src.clone(),
-                        UiImageEntry {
-                            bindless_id,
-                            tex_id: sampled_image_index(bindless_id),
-                        },
-                    );
-                }
-                None => {
-                    bevy_log::warn!("ui img `{src}`: GPU upload failed");
-                    registry.failed.insert(src.clone());
-                }
             }
-            continue;
-        }
-
-        // `item#` icons never touch disk either: flat layer0 blits.
-        if let Some(name) = src.strip_prefix("item#") {
+        } else if let Some(name) = src.strip_prefix("item#") {
             let Some(m) = mc.as_ref() else {
                 bevy_log::warn!("ui img `{src}`: no MC pack for item icon");
                 registry.failed.insert(src.clone());
@@ -462,61 +450,165 @@ fn sync_ui_images(
                 registry.failed.insert(src.clone());
                 continue;
             };
-            let decoded = match img_assets::decode_item(name, pack_dir, &m.item_icons) {
+            match img_assets::decode_item(name, pack_dir, &m.item_icons) {
                 Ok(d) => d,
                 Err(e) => {
                     bevy_log::warn!("ui img `{src}`: {e}");
                     registry.failed.insert(src.clone());
                     continue;
                 }
-            };
-            match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba, false) {
-                Some(bindless_id) => {
-                    registry.entries.insert(
-                        src.clone(),
-                        UiImageEntry {
-                            bindless_id,
-                            tex_id: sampled_image_index(bindless_id),
-                        },
-                    );
-                }
-                None => {
-                    bevy_log::warn!("ui img `{src}`: GPU upload failed");
+            }
+        } else {
+            match img_assets::decode(src) {
+                Ok(d) => d,
+                Err(e) => {
+                    bevy_log::warn!("ui img `{src}`: {e}");
                     registry.failed.insert(src.clone());
+                    continue;
                 }
             }
-            continue;
-        }
+        };
 
-        let decoded = match img_assets::decode(src) {
-            Ok(d) => d,
+        let Some(layout) = DeviceLayout::new(
+            NonZero::new(decoded.rgba.len() as u64).unwrap_or(NonZero::new(1).unwrap()),
+            DeviceAlignment::new(4).unwrap(),
+        ) else {
+            bevy_log::warn!("ui img `{src}`: invalid image layout");
+            registry.failed.insert(src.clone());
+            continue;
+        };
+        let image_id = match vk.resources.create_image(
+            &ImageCreateInfo {
+                image_type: ImageType::Dim2d,
+                format,
+                extent: [decoded.width, decoded.height, 1],
+                mip_levels: 1,
+                usage: ImageUsage::TRANSFER_DST | ImageUsage::SAMPLED,
+                ..Default::default()
+            },
+            &AllocationCreateInfo::default(),
+        ) {
+            Ok(id) => id,
             Err(e) => {
-                bevy_log::warn!("ui img `{src}`: {e}");
+                bevy_log::warn!("ui img `{src}`: create image failed: {e}");
                 registry.failed.insert(src.clone());
                 continue;
             }
         };
-        match upload_pixels(&vk, decoded.width, decoded.height, format, &decoded.rgba, false) {
-            Some(bindless_id) => {
-                registry.entries.insert(
-                    src.clone(),
-                    UiImageEntry {
-                        bindless_id,
-                        tex_id: sampled_image_index(bindless_id),
-                    },
-                );
-            }
-            None => {
-                bevy_log::warn!("ui img `{src}`: GPU upload failed");
+        let staging_id: Id<vulkano::buffer::Buffer> = match vk.resources.create_buffer(
+            &BufferCreateInfo {
+                usage: BufferUsage::TRANSFER_SRC,
+                ..Default::default()
+            },
+            &AllocationCreateInfo {
+                memory_type_filter: MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
+                ..Default::default()
+            },
+            layout,
+        ) {
+            Ok(id) => id,
+            Err(e) => {
+                bevy_log::warn!("ui img `{src}`: create staging buffer failed: {e}");
                 registry.failed.insert(src.clone());
+                continue;
+            }
+        };
+
+        pending_uploads.push(PendingUpload {
+            src: src.clone(),
+            width: decoded.width,
+            height: decoded.height,
+            rgba: decoded.rgba,
+            image_id,
+            staging_id,
+        });
+    }
+
+    if !pending_uploads.is_empty() {
+        let host_accesses: Vec<_> = pending_uploads
+            .iter()
+            .map(|p| (p.staging_id, HostAccessType::Write))
+            .collect();
+        // Wait once for the whole batch, then submit all copies in one execute.
+        // (Per-upload execute+wait serializes on the flight and makes large icon
+        // batches trickle in at ~1/frame.)
+        vk.resources.flight(vk.flight_id).wait(None).unwrap();
+        let exec_result = unsafe {
+            vulkano_taskgraph::execute(
+                &vk.queue,
+                &vk.resources,
+                vk.flight_id,
+                |cbf, tcx| {
+                    for p in &pending_uploads {
+                        tcx.try_write_buffer::<[u8]>(
+                            p.staging_id,
+                            0..p.rgba.len() as u64,
+                        )?
+                        .copy_from_slice(&p.rgba);
+                        cbf.copy_buffer_to_image(&CopyBufferToImageInfo {
+                            src_buffer: p.staging_id,
+                            dst_image: p.image_id,
+                            ..Default::default()
+                        });
+                    }
+                    Ok(())
+                },
+                host_accesses,
+                [],
+                [],
+            )
+        };
+        if let Err(e) = exec_result {
+            bevy_log::warn!("ui img batch upload failed: {e}");
+            // Don't poison the cache on a transient GPU/flight error; retry next frame.
+        } else {
+            for p in &pending_uploads {
+                let bindless_id = vk
+                    .resources
+                    .bindless_context()
+                    .unwrap()
+                    .global_set()
+                    .create_sampled_image(
+                        p.image_id,
+                        &ImageViewCreateInfo {
+                            format,
+                            subresource_range: ImageSubresourceRange {
+                                aspects: ImageAspects::COLOR,
+                                base_mip_level: 0,
+                                level_count: Some(1),
+                                base_array_layer: 0,
+                                layer_count: Some(1),
+                            },
+                            ..Default::default()
+                        },
+                        ImageLayout::ShaderReadOnlyOptimal,
+                    );
+                match bindless_id {
+                    Ok(bindless_id) => {
+                        registry.entries.insert(
+                            p.src.clone(),
+                            UiImageEntry {
+                                bindless_id,
+                                tex_id: sampled_image_index(bindless_id),
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        bevy_log::warn!("ui img `{}`: bindless registration failed: {e}", p.src);
+                        registry.failed.insert(p.src.clone());
+                    }
+                }
             }
         }
     }
+
     if attempted > 0 || pending > 0 {
         bevy_log::debug!(
             target: "ui.perf",
             pending,
             attempted,
+            uploaded = registry.entries.len(),
+            failed = registry.failed.len(),
             sync_ms = sync_started.elapsed().as_secs_f64() * 1000.0,
             at_ms = exsolis_common::epoch_ms(),
             "ui image sync"
