@@ -31,6 +31,7 @@ mod mod_manifest;
 mod movement;
 mod net;
 mod network;
+mod script_api;
 mod scripting;
 #[cfg(feature = "advanced_worldgen")]
 mod terrain;

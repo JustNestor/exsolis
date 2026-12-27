@@ -1,12 +1,9 @@
-//! TypeScript mod runtime — the second scripting backend.
+//! TypeScript mod runtime.
 //!
-//! The Lua backend (`mods/**/*.lua`, [`crate::scripting`]) stays exactly as it
-//! was; this module adds `mods/**/*.ts` through `tesjit` alongside it. Both are
-//! live at the same time during the migration: each owns its files by
-//! extension, each has its own failure containment, and both push the same
-//! [`ScriptRequest`] shape through the same translator
-//! ([`crate::scripting::apply_script_requests`]), so "what a mod may do to the
-//! world" has one implementation for both languages.
+//! This module runs `mods/**/*.ts` through `tesjit`. It pushes the same
+//! [`ScriptRequest`] shape through the shared translator
+//! ([`crate::script_api::apply_script_requests`]), so "what a mod may do to the
+//! world" has one implementation.
 //!
 //! ## What a mod looks like
 //!
@@ -54,7 +51,7 @@ use exsolis_common::{AIR_ID, BlockId, BlockPos, PlayerId};
 
 use crate::assets::mods_directory;
 use crate::chunks::{ChunkWorld, PlayerPosition};
-use crate::scripting::{LuaScalar, ScriptRequest, apply_script_requests, world_to_chunk_index};
+use crate::script_api::{ScriptRequest, ScriptScalar, apply_script_requests, world_to_chunk_index};
 use crate::ts_ecs::{ComponentRegistry, QuerySystem, TsSchemaRegistry};
 
 /// Fuel handed to each handler invocation: room for a per-tick hook worth of
@@ -1188,7 +1185,7 @@ extern "C" fn host_send(player: i64, kind: i64) {
         player_id: id,
         kind,
         // Data-side payload arguments are not exposed to TS yet.
-        args: Vec::<LuaScalar>::new(),
+        args: Vec::<ScriptScalar>::new(),
     });
 }
 
@@ -1196,7 +1193,7 @@ extern "C" fn host_broadcast(kind: i64) {
     let kind = unsafe { ts_str(kind) };
     queue(ScriptRequest::Broadcast {
         kind,
-        args: Vec::<LuaScalar>::new(),
+        args: Vec::<ScriptScalar>::new(),
         except: None,
     });
 }
