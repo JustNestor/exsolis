@@ -876,4 +876,49 @@ mod tests {
                 .is_err()
         );
     }
+
+    #[test]
+    fn make_delta_builds_and_caches_requested_assets() {
+        let root = std::env::temp_dir().join(format!(
+            "exsolis-asset-delta-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("hello.txt");
+        fs::write(&file, b"hello").unwrap();
+        let checksum = {
+            let mut builder = PakBuilder::new();
+            builder.intent(Intent::Fast);
+            builder.add_file("hello.txt", &file).unwrap();
+            let pak = root.join("probe.pak");
+            builder.build(&pak).unwrap();
+            let pak = Pak::open(&pak).unwrap();
+            pak.info(pak.find("hello.txt").unwrap()).unwrap().checksum
+        };
+
+        let requested = AssetHash {
+            path: "hello.txt".to_owned(),
+            checksum,
+        };
+        let catalog = AssetCatalog {
+            assets: HashMap::from([(requested.path.clone(), requested.clone())]),
+            files: HashMap::from([(requested.path.clone(), file)]),
+            disk_state: HashMap::new(),
+            last_scan: Instant::now(),
+            delta_cache: RwLock::new(HashMap::new()),
+        };
+
+        let (bytes1, included1) = catalog.make_delta(std::slice::from_ref(&requested)).unwrap();
+        let (bytes2, included2) = catalog.make_delta(std::slice::from_ref(&requested)).unwrap();
+        assert_eq!(included1, vec![requested.clone()]);
+        assert_eq!(included2, vec![requested]);
+        assert_eq!(bytes1, bytes2);
+
+        let pak_path = root.join("out.pak");
+        fs::write(&pak_path, &bytes1).unwrap();
+        let pak = Pak::open(&pak_path).unwrap();
+        assert_eq!(pak.get("hello.txt").unwrap().as_ref(), b"hello");
+        let _ = fs::remove_dir_all(root);
+    }
 }

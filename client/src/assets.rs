@@ -759,30 +759,18 @@ fn prepare_cache(
     fs::create_dir_all(&paths.extracted).map_err(|e| e.to_string())?;
 
     migrate_legacy_pak(paths)?;
-    let current = read_blob_manifest(&paths.manifest).unwrap_or_default();
-    let missing: Vec<_> = manifest
-        .iter()
-        .filter(|asset| {
-            current.get(&asset.path) != Some(&asset.checksum)
-                || !blob_is_valid(paths, asset.checksum)
-        })
-        .cloned()
-        .collect();
-    reconcile_extracted(paths, manifest)?;
-    Ok(missing)
-}
-
-fn blob_is_valid(paths: &AssetCachePaths, checksum: u64) -> bool {
-    fs::read(blob_path(paths, checksum))
-        .map(|bytes| xxh3_64(&bytes) == checksum)
-        .unwrap_or(false)
+    reconcile_extracted(paths, manifest)
 }
 
 /// Keep the extracted view aligned with the authoritative manifest. A valid
 /// blob can outlive a partially deleted extraction, so restore matching files
 /// before asking the server for anything. Historical entries are deliberately
-/// ignored and stale extracted files are removed.
-fn reconcile_extracted(paths: &AssetCachePaths, manifest: &[AssetHash]) -> Result<(), String> {
+/// ignored and stale extracted files are removed. Returns assets whose blobs
+/// are missing or corrupt and must be downloaded.
+fn reconcile_extracted(
+    paths: &AssetCachePaths,
+    manifest: &[AssetHash],
+) -> Result<Vec<AssetHash>, String> {
     let required: HashMap<_, _> = manifest
         .iter()
         .filter_map(|asset| {
@@ -793,20 +781,18 @@ fn reconcile_extracted(paths: &AssetCachePaths, manifest: &[AssetHash]) -> Resul
         .collect();
     fs::create_dir_all(&paths.extracted).map_err(|e| e.to_string())?;
 
+    let mut missing = Vec::new();
     for asset in manifest {
-        let blob = blob_path(paths, asset.checksum);
         let relative = fastpack::normalize_path(&asset.path).map_err(|e| e.to_string())?;
-        let destination = paths.extracted.join(relative);
-        let Ok(bytes) = fs::read(&blob) else {
+        let destination = paths.extracted.join(&relative);
+        let blob = blob_path(paths, asset.checksum);
+        let Some(bytes) = read_valid_blob(&blob, asset.checksum) else {
             let _ = fs::remove_file(destination);
+            missing.push(asset.clone());
             continue;
         };
-        if xxh3_64(&bytes) != asset.checksum {
-            let _ = fs::remove_file(destination);
-            continue;
-        }
         let destination_matches = fs::read(&destination)
-            .map(|existing| xxh3_64(&existing) == asset.checksum)
+            .map(|existing| existing.as_slice() == bytes.as_slice())
             .unwrap_or(false);
         if !destination_matches {
             if let Some(parent) = destination.parent() {
@@ -816,7 +802,13 @@ fn reconcile_extracted(paths: &AssetCachePaths, manifest: &[AssetHash]) -> Resul
         }
     }
 
-    prune_extracted(&paths.extracted, &paths.extracted, &required)
+    prune_extracted(&paths.extracted, &paths.extracted, &required)?;
+    Ok(missing)
+}
+
+fn read_valid_blob(path: &Path, checksum: u64) -> Option<Vec<u8>> {
+    let bytes = fs::read(path).ok()?;
+    (xxh3_64(&bytes) == checksum).then_some(bytes)
 }
 
 fn prune_extracted(
@@ -886,12 +878,13 @@ fn migrate_legacy_pak(paths: &AssetCachePaths) -> Result<(), String> {
     pak.verify(1).map_err(|e| e.to_string())?;
     let mut migrated = read_blob_manifest(&paths.manifest).unwrap_or_default();
     for entry in pak.iter() {
-        if migrated.get(entry.path) == Some(&entry.checksum) && blob_is_valid(paths, entry.checksum)
+        let blob = blob_path(paths, entry.checksum);
+        if migrated.get(entry.path) == Some(&entry.checksum)
+            && read_valid_blob(&blob, entry.checksum).is_some()
         {
             continue;
         }
         let data = pak.get(entry.path).map_err(|e| e.to_string())?;
-        let blob = blob_path(paths, entry.checksum);
         write_atomic(&blob, data.as_ref())?;
         migrated.insert(entry.path.to_owned(), entry.checksum);
     }
