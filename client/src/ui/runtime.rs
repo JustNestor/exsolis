@@ -394,7 +394,11 @@ fn eval_windowed_vfor(
 
     let mut out = Vec::new();
     let base_locals = ctx.locals.clone();
-    for (i, item) in items.iter().enumerate().take(end).skip(start) {
+    // Slice before iterating: `Iterator::skip(start)` still walks every entry
+    // before the viewport, making a deep scroll O(start) even though only the
+    // visible window is materialized.
+    for (offset, item) in items[start..end].iter().enumerate() {
+        let i = start + offset;
         let mut item_ctx = EvalCtx {
             root: ctx.root,
             locals: base_locals.clone(),
@@ -944,13 +948,16 @@ mod tests {
         // Simulate scroll range change: move down.
         rt.set_virtual_window_hint(
             "root".to_owned(),
-            VirtualWindowHint { scroll_y: 2000.0, viewport_h: 100.0 },
+            VirtualWindowHint {
+                scroll_y: 30_000.0,
+                viewport_h: 100.0,
+            },
         );
         rt.eval_root = Some(eval);
         let eval2 = rt.evaluate().unwrap();
         let meta2 = eval2.virtual_window.as_ref().expect("virtual window meta");
         assert_eq!(meta2.total_count, 2000);
-        assert!(meta2.window_start > 0);
+        assert_eq!(meta2.window_start, 1498);
         assert!(eval2.children.len() <= 10);
         assert_eq!(
             eval2.children[0].runtime_key.as_deref(),
