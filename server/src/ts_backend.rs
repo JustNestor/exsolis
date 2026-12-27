@@ -242,6 +242,12 @@ thread_local! {
     /// ServerBlocks is immutable after startup, so the creative lookup data
     /// only needs to be materialized once rather than once per simulation tick.
     static TS_BLOCK_CATALOG_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Built creative rows (`{"i":row,"cells":[...]}`), cached across mounts
+    /// keyed by a content hash of the catalog (length + FNV-1a over every
+    /// (name,img) pair), so a catalog change rebuilds automatically.
+    static TS_CATALOG_ROWS_CACHE: std::cell::RefCell<
+        Option<(u64, std::sync::Arc<Vec<serde_json::Value>>)>,
+    > = const { std::cell::RefCell::new(None) };
     /// Per-player inventory snapshots as JSON, installed per tick.
     static TS_INV_SNAPSHOTS: std::cell::RefCell<Arc<HashMap<String, String>>> =
         std::cell::RefCell::new(Arc::new(HashMap::new()));
@@ -2240,6 +2246,50 @@ extern "C" fn host_inventory_held_item_json(player: i64) -> i64 {
     tesjit::runtime::host_string(&s)
 }
 
+/// Creative catalog rows for the installed `TS_BLOCK_CATALOG`, built once
+/// per distinct catalog content (see `TS_CATALOG_ROWS_CACHE`).
+fn catalog_rows_cached() -> std::sync::Arc<Vec<serde_json::Value>> {
+    TS_BLOCK_CATALOG.with(|cat| {
+        let cat = cat.borrow();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        hash ^= cat.len() as u64;
+        for (name, img) in cat.iter() {
+            for b in name.bytes().chain(img.bytes()).chain([0u8]) {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        if let Some(rows) = TS_CATALOG_ROWS_CACHE.with(|c| {
+            c.borrow()
+                .as_ref()
+                .filter(|(h, _)| *h == hash)
+                .map(|(_, rows)| std::sync::Arc::clone(rows))
+        }) {
+            return rows;
+        }
+        let mut rows: Vec<serde_json::Value> = Vec::new();
+        let mut idx: usize = 0;
+        let mut row: i32 = 0;
+        while idx < cat.len() {
+            let mut cells: Vec<serde_json::Value> = Vec::new();
+            let mut col = 0;
+            while col < 9 && idx < cat.len() {
+                let (name, img) = &cat[idx];
+                cells.push(serde_json::json!({"name": name, "img": img}));
+                col += 1;
+                idx += 1;
+            }
+            rows.push(serde_json::json!({"i": row, "cells": cells}));
+            row += 1;
+        }
+        let rows = std::sync::Arc::new(rows);
+        TS_CATALOG_ROWS_CACHE.with(|c| {
+            *c.borrow_mut() = Some((hash, std::sync::Arc::clone(&rows)));
+        });
+        rows
+    })
+}
+
 extern "C" fn host_inventory_ui_state_json(player: i64) -> i64 {
     let player = unsafe { ts_str(player) };
     let s = inventory_ui_state_json_impl(&player, None);
@@ -2303,30 +2353,12 @@ fn inventory_ui_state_json_impl(player: &str, creative_limit: Option<usize>) -> 
                 "img": s.img,
             })
         });
-        let all_rows = TS_BLOCK_CATALOG.with(|cat| {
-            let cat = cat.borrow();
-            let mut rows: Vec<serde_json::Value> = Vec::new();
-            let mut idx: usize = 0;
-            let mut row: i32 = 0;
-            while idx < cat.len() {
-                let mut cells: Vec<serde_json::Value> = Vec::new();
-                let mut col = 0;
-                while col < 9 && idx < cat.len() {
-                    let (name, img) = &cat[idx];
-                    cells.push(serde_json::json!({"name": name, "img": img}));
-                    col += 1;
-                    idx += 1;
-                }
-                rows.push(serde_json::json!({"i": row, "cells": cells}));
-                row += 1;
-            }
-            rows
-        });
+        let all_rows = catalog_rows_cached();
         let creative_first: Vec<serde_json::Value> =
             all_rows.iter().take(10).cloned().collect();
         let creative: Vec<serde_json::Value> = match creative_limit {
-            Some(limit) => all_rows.into_iter().take(limit).collect(),
-            None => all_rows,
+            Some(limit) => all_rows.iter().take(limit).cloned().collect(),
+            None => (*all_rows).clone(),
         };
         serde_json::json!({
             "title": "Inventory",

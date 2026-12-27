@@ -143,9 +143,47 @@ pub struct UiVirtualWindowState {
 /// detect changes even when the visible range/total is unchanged.
 pub fn virtual_defs_generation(defs: &[WidgetDef]) -> u64 {
     use std::hash::{Hash, Hasher};
+    fn hash_def<H: Hasher>(h: &mut H, def: &WidgetDef) {
+        std::mem::discriminant(&def.kind).hash(h);
+        for f in [
+            &def.id,
+            &def.on_click,
+            &def.on_secondary_click,
+            &def.on_pointer_enter,
+            &def.on_pointer_leave,
+            &def.data,
+            &def.src,
+            &def.alt,
+            &def.text,
+            &def.v_if,
+            &def.v_for,
+            &def.key_expr,
+            &def.runtime_key,
+        ] {
+            f.hash(h);
+        }
+        if let Some(m) = &def.virtual_window {
+            (m.total_count, m.window_start, m.window_end).hash(h);
+        }
+        // Attrs is a HashMap (iteration order is randomized): sort keys so
+        // equal content hashes equal.
+        let mut keys: Vec<&String> = def.attrs.keys().collect();
+        keys.sort();
+        keys.len().hash(h);
+        for k in keys {
+            k.hash(h);
+            def.attrs[k.as_str()].hash(h);
+        }
+        def.children.len().hash(h);
+        for child in &def.children {
+            hash_def(h, child);
+        }
+    }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // WidgetDef is Debug+Clone but not Hash; Debug includes the visible content.
-    format!("{defs:?}").hash(&mut hasher);
+    defs.len().hash(&mut hasher);
+    for def in defs {
+        hash_def(&mut hasher, def);
+    }
     hasher.finish()
 }
 
@@ -954,24 +992,6 @@ pub(crate) fn spawn_widget(
             (total, 0, total)
         };
         let generation = virtual_defs_generation(&window_defs);
-        commands.entity(id).insert((
-            UiVirtualChildren {
-                ui_id: ui_id.to_owned(),
-                defs: window_defs.clone(),
-                total_count: total,
-                window_start,
-                window_end,
-                inherited_color: inh.color,
-                inherited_font_size: inh.font_size,
-                generation,
-            },
-            UiVirtualWindowState {
-                start: window_start,
-                end: window_end,
-                total,
-                generation,
-            },
-        ));
 
         let top_h = (window_start as f32) * virtual_item_height_px;
         let bottom_h = ((total.saturating_sub(window_end)) as f32) * virtual_item_height_px;
@@ -994,6 +1014,26 @@ pub(crate) fn spawn_widget(
         }
         kids.push(spawn_virtual_spacer(commands, bottom_h, false));
         commands.entity(id).add_children(&kids);
+        // Insert after spawning (deferred commands make order irrelevant) so
+        // the window defs move into the component instead of cloning.
+        commands.entity(id).insert((
+            UiVirtualChildren {
+                ui_id: ui_id.to_owned(),
+                defs: window_defs,
+                total_count: total,
+                window_start,
+                window_end,
+                inherited_color: inh.color,
+                inherited_font_size: inh.font_size,
+                generation,
+            },
+            UiVirtualWindowState {
+                start: window_start,
+                end: window_end,
+                total,
+                generation,
+            },
+        ));
     } else {
         let kids: Vec<Entity> = def
             .children
