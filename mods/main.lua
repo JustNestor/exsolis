@@ -1,3 +1,0 @@
--- Legacy Lua inventory UI removed (SDUI reactive migration).
--- Inventory screen is now mounted/patched by the server UI runtime.
--- Keep this file as a harmless stub until Lua is removed.

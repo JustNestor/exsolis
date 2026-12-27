@@ -32,7 +32,6 @@ mod movement;
 mod net;
 mod network;
 mod script_api;
-mod scripting;
 #[cfg(feature = "advanced_worldgen")]
 mod terrain;
 mod ts_backend;
@@ -48,7 +47,6 @@ use network::*;
 
 use crate::interaction::InteractionPlugin;
 use crate::net::NetPlugin;
-use crate::scripting::ScriptingPlugin;
 use crate::ui::UiPlugin;
 use exsolis_server::gltf_pack;
 // mod level;
@@ -61,8 +59,7 @@ pub struct Inventory(pub exsolis_common::inventory::Inventory);
 
 /// Item storage owned by something that is not a player: a chest's
 /// block entity, a dropped item's stack, a future furnace output slot.
-/// Same zero-based slot container the player's `Inventory` uses, so mod
-/// code (`mods/container.lua`) treats them identically.
+/// Same zero-based slot container the player's `Inventory` uses.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct Container(pub exsolis_common::inventory::Inventory);
 
@@ -226,7 +223,6 @@ fn main() {
         .add_plugins(InteractionPlugin)
         .add_plugins(inventory_sync::InventorySyncPlugin)
         .add_plugins(UiPlugin)
-        .add_plugins(ScriptingPlugin)
         .add_plugins(ts_backend::TsScriptingPlugin)
         .insert_resource(RenetServer::new(connection_config()))
         .insert_resource(new_transport())
