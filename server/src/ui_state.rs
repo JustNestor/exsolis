@@ -23,14 +23,15 @@ const MAX_RETAINED_SCREENS_PER_PLAYER: usize = 64;
 struct ScreenState {
     xml: String,
     state: UiValue,
+    version: u64,
     /// False after `hide()`; the entry is retained for `UiShow` dedup.
     shown: bool,
-    /// State the client cache should have while this screen is hidden.
+    /// State/version the client cache should have while this screen is hidden.
     /// Captured on the shown->hidden transition. Hidden mutations advance
-    /// `state` but never mutate this baseline, so reopen can diff
+    /// `state`/`version` but never mutate this baseline, so reopen can diff
     /// baseline -> new state and emit `UiShow + UiPatch` instead of a
     /// full `UiMount`. Cleared when the screen is shown/mounted fresh.
-    hidden_baseline: Option<UiValue>,
+    hidden_baseline: Option<(UiValue, u64)>,
 }
 
 fn ui_value_stats(value: &UiValue) -> (usize, usize, usize) {
@@ -158,11 +159,14 @@ impl UiStateStore {
         if changed.is_empty() {
             return false;
         }
+        screen.version = screen.version.saturating_add(1);
+        let version = screen.version;
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
                 id: id.to_owned(),
                 patches: changed,
+                version,
             },
         ));
         true
@@ -179,106 +183,60 @@ impl UiStateStore {
         let mount_started = Instant::now();
         let id = id.into();
         let xml = xml.into();
-        // UiShow dedup / show+patch: if the screen is hidden with the same
-        // XML and we have a hide-time baseline (what the client cache has),
-        // we can reopen without a full UiMount. Hidden mutations advance
-        // server state but never mutate the baseline, so diff(baseline, new)
-        // safely covers both wire-patched and no-wire hidden changes.
         let existing = self.screens.get(&player_id).and_then(|m| m.get(&id));
         let hidden_same_xml = existing.is_some_and(|s| !s.shown && s.xml == xml);
         let baseline = existing.and_then(|s| {
-            if !s.shown {
-                s.hidden_baseline.as_ref()
-            } else {
-                None
-            }
+            if !s.shown { s.hidden_baseline.as_ref() } else { None }
         });
-        let show_dedup = hidden_same_xml && baseline.is_some_and(|b| b == &state);
-        let show_then_patch = hidden_same_xml && baseline.is_some_and(|b| b != &state);
+        let show_dedup = hidden_same_xml && baseline.is_some_and(|(b, _)| b == &state);
+        let show_then_patch = hidden_same_xml && baseline.is_some_and(|(b, _)| b != &state);
         let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
         let xml_bytes = xml.len();
         tracing::info!(
-            target: "ui.perf",
-            player = ?player_id,
-            screen = %id,
-            xml_bytes,
-            state_nodes,
-            state_arrays,
-            state_maps,
-            show_dedup,
-            show_then_patch,
-            elapsed_ms = mount_started.elapsed().as_secs_f64() * 1000.0,
-            at_ms = exsolis_common::epoch_ms(),
+            target: "ui.perf", player = ?player_id, screen = %id, xml_bytes, state_nodes, state_arrays, state_maps,
+            show_dedup, show_then_patch, elapsed_ms = mount_started.elapsed().as_secs_f64() * 1000.0, at_ms = exsolis_common::epoch_ms(),
             "UiStateStore mount"
         );
         if show_dedup {
-            if let Some(screen) = self
-                .screens
-                .get_mut(&player_id)
-                .and_then(|m| m.get_mut(&id))
-            {
+            let version = baseline.map(|(_, v)| *v).unwrap_or(1);
+            if let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(&id)) {
                 screen.state = state;
+                screen.version = version;
                 screen.shown = true;
                 screen.hidden_baseline = None;
             }
-            outgoing.write(OutgoingPacket::to(
-                player_id,
-                ServerMessage::UiShow { id },
-            ));
+            outgoing.write(OutgoingPacket::to(player_id, ServerMessage::UiShow { id, version }));
             return;
         }
         if show_then_patch {
-            let patches = baseline
-                .map(|b| diff_ui_values(b, &state))
-                .unwrap_or_default();
-            if let Some(screen) = self
-                .screens
-                .get_mut(&player_id)
-                .and_then(|m| m.get_mut(&id))
-            {
+            let (patches, baseline_version) = baseline
+                .map(|(b, v)| (diff_ui_values(b, &state), *v))
+                .unwrap_or_else(|| (Vec::new(), 0));
+            let new_version = self.screens.get(&player_id).and_then(|m| m.get(&id)).map(|s| s.version.saturating_add(1)).unwrap_or(1);
+            if let Some(screen) = self.screens.get_mut(&player_id).and_then(|m| m.get_mut(&id)) {
                 screen.state = state;
+                screen.version = new_version;
                 screen.shown = true;
                 screen.hidden_baseline = None;
             }
-            outgoing.write(OutgoingPacket::to(
-                player_id,
-                ServerMessage::UiShow { id: id.clone() },
-            ));
+            outgoing.write(OutgoingPacket::to(player_id, ServerMessage::UiShow { id: id.clone(), version: baseline_version }));
             if !patches.is_empty() {
-                outgoing.write(OutgoingPacket::to(
-                    player_id,
-                    ServerMessage::UiPatch { id, patches },
-                ));
+                outgoing.write(OutgoingPacket::to(player_id, ServerMessage::UiPatch { id, patches, version: new_version }));
             }
             return;
         }
+        let new_version = self.screens.get(&player_id).and_then(|m| m.get(&id)).map(|s| s.version.saturating_add(1)).unwrap_or(1);
         outgoing.write(OutgoingPacket::to(
             player_id,
-            ServerMessage::UiMount {
-                id: id.clone(),
-                xml: xml.clone(),
-                state: state.clone(),
-            },
+            ServerMessage::UiMount { id: id.clone(), xml: xml.clone(), state: state.clone(), version: new_version },
         ));
         let screens = self.screens.entry(player_id).or_default();
         if !screens.contains_key(&id) && screens.len() >= MAX_RETAINED_SCREENS_PER_PLAYER {
-            if let Some(oldest_hidden) = screens
-                .iter()
-                .find(|(_, s)| !s.shown)
-                .map(|(k, _)| k.clone())
-            {
+            if let Some(oldest_hidden) = screens.iter().find(|(_, s)| !s.shown).map(|(k, _)| k.clone()) {
                 screens.remove(&oldest_hidden);
             }
         }
-        screens.insert(
-            id,
-            ScreenState {
-                xml,
-                state,
-                shown: true,
-                hidden_baseline: None,
-            },
-        );
+        screens.insert(id, ScreenState { xml, state, version: new_version, shown: true, hidden_baseline: None });
     }
 
     /// Resend the full `UiMount` for a retained screen (answer to a client
@@ -299,6 +257,7 @@ impl UiStateStore {
         };
         let xml = screen.xml.clone();
         let state = screen.state.clone();
+        let version = screen.version;
         screen.shown = true;
         screen.hidden_baseline = None;
         outgoing.write(OutgoingPacket::to(
@@ -307,6 +266,7 @@ impl UiStateStore {
                 id: id.to_owned(),
                 xml,
                 state,
+                version,
             },
         ));
         true
@@ -336,11 +296,14 @@ impl UiStateStore {
         }
         let (state_nodes, state_arrays, state_maps) = ui_value_stats(&state);
         screen.state = state.clone();
+        screen.version = screen.version.saturating_add(1);
+        let version = screen.version;
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
                 id: id.to_owned(),
                 patches: vec![UiPatchOp::Replace { state }],
+                version,
             },
         ));
         tracing::debug!(
@@ -353,6 +316,7 @@ impl UiStateStore {
             state_nodes,
             state_arrays,
             state_maps,
+            version,
             "UiStateStore replace"
         );
         true
@@ -466,6 +430,8 @@ impl UiStateStore {
             return false;
         }
         set_path_value(&mut screen.state, path, value.clone());
+        screen.version = screen.version.saturating_add(1);
+        let version = screen.version;
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -474,6 +440,7 @@ impl UiStateStore {
                     path: path.to_owned(),
                     value,
                 }],
+                version,
             },
         ));
         true
@@ -494,6 +461,8 @@ impl UiStateStore {
             return false;
         }
         remove_path_value(&mut screen.state, path);
+        screen.version = screen.version.saturating_add(1);
+        let version = screen.version;
         outgoing.write(OutgoingPacket::to(
             player_id,
             ServerMessage::UiPatch {
@@ -501,6 +470,7 @@ impl UiStateStore {
                 patches: vec![UiPatchOp::Remove {
                     path: path.to_owned(),
                 }],
+                version,
             },
         ));
         true
@@ -520,10 +490,8 @@ impl UiStateStore {
             .and_then(|m| m.get_mut(id))
         {
             if screen.shown || screen.hidden_baseline.is_none() {
-                // Capture the client-cache baseline at hide time. While
-                // hidden, mutations update `state` but not this baseline,
-                // so reopen can emit UiShow + diff(baseline, new_state).
-                screen.hidden_baseline = Some(screen.state.clone());
+                // Capture the client-cache baseline at hide time (state + version).
+                screen.hidden_baseline = Some((screen.state.clone(), screen.version));
             }
             screen.shown = false;
         }
@@ -806,6 +774,7 @@ mod tests {
             id: "inv".to_string(),
             xml: "<div/>".to_string(),
             state: state.clone(),
+            version: 1,
         })
         .unwrap();
         eprintln!(
@@ -980,13 +949,13 @@ mod tests {
                     crate::net::Payload::Msg(ServerMessage::UiMount { id, .. }) => {
                         ("mount".to_owned(), Some(id))
                     }
-                    crate::net::Payload::Msg(ServerMessage::UiShow { id }) => {
+                    crate::net::Payload::Msg(ServerMessage::UiShow { id, .. }) => {
                         ("show".to_owned(), Some(id))
                     }
                     crate::net::Payload::Msg(ServerMessage::UiHide { id }) => {
                         ("hide".to_owned(), Some(id))
                     }
-                    crate::net::Payload::Msg(ServerMessage::UiPatch { id, patches }) => {
+                    crate::net::Payload::Msg(ServerMessage::UiPatch { id, patches, .. }) => {
                         let kind = match patches.first() {
                             Some(UiPatchOp::Replace { .. }) => "patch:replace",
                             Some(UiPatchOp::Set { .. }) => "patch:set",

@@ -239,7 +239,7 @@ impl UiManager {
         if self.cached.contains_key(ui_id) {
             self.evict_cache_entry(commands, ui_id);
         }
-        self.mount_fresh_with_state(commands, ui_id, xml, state);
+        self.mount_fresh_with_state(commands, ui_id, xml, state, 0);
     }
 
     fn mount_fresh_with_state(
@@ -248,6 +248,7 @@ impl UiManager {
         ui_id: &str,
         xml: &str,
         state: exsolis_common::UiValue,
+        version: u64,
     ) {
         let total_started = Instant::now();
         let xml_bytes = xml.len();
@@ -264,6 +265,7 @@ impl UiManager {
         let parse_ms = parse_started.elapsed().as_secs_f64() * 1000.0;
 
         let mut rt = runtime::ScreenRuntime::new(parsed.root.clone(), state);
+        rt.version = version;
         let eval_started = Instant::now();
         let eval_root = match rt.evaluate() {
             Ok(r) => r,
@@ -1171,7 +1173,8 @@ fn handle_ui_packets(
     } = visual;
     for IncomingPacket(msg) in incoming.read() {
         match msg {
-            ServerMessage::UiMount { id, xml, state } => {
+            ServerMessage::UiMount { id, xml, state, version } => {
+                let version = *version;
                 let _span = tracing::info_span!("ui.packet.mount", screen = %id).entered();
                 let total_started = Instant::now();
                 let xml_bytes = xml.len();
@@ -1211,6 +1214,7 @@ fn handle_ui_packets(
                                     id,
                                     xml,
                                     cached.runtime.state,
+                                    version,
                                 );
                                 continue;
                             }
@@ -1352,13 +1356,13 @@ fn handle_ui_packets(
                                 "ui `{id}`: cache restore could not locate content root, remounting fresh"
                             );
                             commands.entity(wrapper).despawn();
-                            ui.mount_fresh_with_state(&mut commands, id, xml, cached.runtime.state);
+                            ui.mount_fresh_with_state(&mut commands, id, xml, cached.runtime.state, version);
                             continue;
                         }
 
                         // No previous eval root; safest is fresh mount.
                         commands.entity(wrapper).despawn();
-                        ui.mount_fresh_with_state(&mut commands, id, xml, cached.runtime.state);
+                        ui.mount_fresh_with_state(&mut commands, id, xml, cached.runtime.state, version);
                         continue;
                     }
                 }
@@ -1367,9 +1371,10 @@ fn handle_ui_packets(
                 if ui.cached_xml(id).is_some() {
                     ui.evict_cache_entry(&mut commands, id);
                 }
-                ui.mount_fresh_with_state(&mut commands, id, xml, state.clone());
+                ui.mount_fresh_with_state(&mut commands, id, &xml, state.clone(), version);
             }
-            ServerMessage::UiPatch { id, patches } => {
+            ServerMessage::UiPatch { id, patches, version } => {
+                let version = *version;
                 let _span = tracing::debug_span!("ui.packet.patch", screen = %id).entered();
                 let started = Instant::now();
                 let patch_count = patches.len();
@@ -1377,6 +1382,12 @@ fn handle_ui_packets(
                     warn!("ui `{id}`: patch for unknown screen");
                     continue;
                 };
+                if version != 0 && rt.version != 0 && version < rt.version {
+                    tracing::debug!(target: "ui.perf", screen = %id, got=version, have=rt.version, "ui patch ignored (stale version)");
+                    ui.runtimes.insert(id.clone(), rt);
+                    continue;
+                }
+                if version != 0 { rt.version = version; }
                 let old_eval = match rt.eval_root.clone() {
                     Some(e) => e,
                     None => {
@@ -1740,7 +1751,8 @@ fn handle_ui_packets(
                 }
             }
             ServerMessage::UiHide { id } => ui.hide(&mut commands, id),
-            ServerMessage::UiShow { id } => {
+            ServerMessage::UiShow { id, version } => {
+                let version = *version;
                 // Server guarantees xml+state unchanged since we last got
                 // them: restore the cached copy when we have one, else ask
                 // for a full resync (cache evicted / never mounted here).
@@ -1761,14 +1773,26 @@ fn handle_ui_packets(
                     ui.take_cached_for_restore(&mut commands, id)
                 });
                 match restored.flatten() {
-                    Some(cached) => {
+                    Some(mut cached) => {
                         let xml = cached.xml.clone();
+                        if version != 0 && cached.runtime.version != 0 && cached.runtime.version != version {
+                            tracing::debug!(target: "ui.perf", screen = %id, cached_version=cached.runtime.version, expected=version, "ui show version mismatch, requesting resync");
+                            // keep cache entry? no, it's stale/untrusted; drop active handle and resync
+                            ui.cached.insert(id.clone(), cached);
+                            ui.evict_cache_entry(&mut commands, id);
+                            outgoing.write(crate::net::OutgoingPacket::reliable(
+                                exsolis_common::ClientMessage::UiResyncRequest { id: id.clone() },
+                            ));
+                            continue;
+                        }
                         match cached.runtime.eval_root.clone() {
                             Some(old_eval) => {
+                                if version != 0 { cached.runtime.version = version; }
                                 ui.activate_restored(id, &xml, cached, old_eval);
                                 info!(
                                     target: "ui.perf",
                                     screen = %id,
+                                    version,
                                     total_ms = show_started.elapsed().as_secs_f64() * 1000.0,
                                     cache_hit = true,
                                     at_ms = exsolis_common::epoch_ms(),
@@ -1776,13 +1800,9 @@ fn handle_ui_packets(
                                 );
                             }
                             None => {
-                                // Cached but never evaluated: safest is a
-                                // resync (server still has full state).
                                 commands.entity(cached.root).despawn();
                                 outgoing.write(crate::net::OutgoingPacket::reliable(
-                                    exsolis_common::ClientMessage::UiResyncRequest {
-                                        id: id.clone(),
-                                    },
+                                    exsolis_common::ClientMessage::UiResyncRequest { id: id.clone() },
                                 ));
                             }
                         }

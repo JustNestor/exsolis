@@ -174,7 +174,7 @@ fn track_open_screens(
         };
         let (id, opening) = match msg {
             ServerMessage::UiMount { id, .. } => (id, true),
-            ServerMessage::UiShow { id } => (id, true),
+            ServerMessage::UiShow { id, .. } => (id, true),
             ServerMessage::UiHide { id } => (id, false),
             ServerMessage::UiPatch { .. } => continue,
             _ => continue,

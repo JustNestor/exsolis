@@ -454,12 +454,14 @@ pub enum ServerMessage {
         id: String,
         xml: String,
         state: UiValue,
+        version: u64,
     },
     /// Apply incremental state patches to a mounted screen. Patches are
     /// applied in order by the client. ReliableOrdered.
     UiPatch {
         id: String,
         patches: Vec<UiPatchOp>,
+        version: u64,
     },
     /// Unmount the named UI screen. Unknown ids are ignored. ReliableOrdered.
     UiHide {
@@ -467,12 +469,12 @@ pub enum ServerMessage {
     },
     /// Re-show a previously mounted (and since hidden) screen whose xml +
     /// state are unchanged since the client last received them. The client
-    /// restores its cached copy; if it has none (evicted / new session) it
-    /// answers with `ClientMessage::UiResyncRequest`. Lets mods remount
-    /// large-state screens (e.g. a 2000-item catalog) without reshipping
-    /// the full state on every reopen. ReliableOrdered.
+    /// restores its cached copy; if it has none (evicted / new session) or
+    /// the cached version mismatches, it answers with `ClientMessage::UiResyncRequest`.
+    /// ReliableOrdered.
     UiShow {
         id: String,
+        version: u64,
     },
     RegisterKeybind {
         id: String,          // e.g. "mymod:cast_spell"
@@ -701,6 +703,7 @@ mod ui_value_tests {
                 id: "inv".to_string(),
                 xml: "<div>{{title}}</div>".to_string(),
                 state: UiValue::Map(state),
+                version: 1,
             },
             ServerMessage::UiPatch {
                 id: "inv".to_string(),
@@ -716,12 +719,14 @@ mod ui_value_tests {
                         state: UiValue::object(),
                     },
                 ],
+                version: 2,
             },
             ServerMessage::UiHide {
                 id: "inv".to_string(),
             },
             ServerMessage::UiShow {
                 id: "inv".to_string(),
+                version: 1,
             },
         ];
 
@@ -733,26 +738,24 @@ mod ui_value_tests {
                     ServerMessage::UiMount {
                         id: a,
                         xml: b,
-                        state: c,
-                    },
+                        state: c, .. },
                     ServerMessage::UiMount {
                         id: d,
                         xml: e,
-                        state: f,
-                    },
+                        state: f, .. },
                 ) => {
                     assert_eq!((a, b, c), (d, e, f));
                 }
                 (
-                    ServerMessage::UiPatch { id: a, patches: b },
-                    ServerMessage::UiPatch { id: c, patches: d },
+                    ServerMessage::UiPatch { id: a, patches: b, .. },
+                    ServerMessage::UiPatch { id: c, patches: d, .. },
                 ) => {
                     assert_eq!((a, b), (c, d));
                 }
                 (ServerMessage::UiHide { id: a }, ServerMessage::UiHide { id: b }) => {
                     assert_eq!(a, b);
                 }
-                (ServerMessage::UiShow { id: a }, ServerMessage::UiShow { id: b }) => {
+                (ServerMessage::UiShow { id: a, .. }, ServerMessage::UiShow { id: b, .. }) => {
                     assert_eq!(a, b);
                 }
                 (a, b) => panic!("variant mismatch: {a:?} vs {b:?}"),

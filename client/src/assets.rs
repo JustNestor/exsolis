@@ -464,6 +464,7 @@ fn handle_server_asset_messages(
                     id: ASSET_SYNC_UI_ID.to_owned(),
                     xml: ASSET_SYNC_UI_XML.to_owned(),
                     state: exsolis_common::UiValue::object(),
+                    version: 1,
                 }));
                 let _ = queue.jobs.send(AssetJob::Manifest(assets.clone()));
             }

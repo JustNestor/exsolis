@@ -51,6 +51,7 @@ pub fn mount(out: &mut MessageWriter<IncomingPacket>, xml: &str) {
         id: MAIN_MENU.to_owned(),
         xml: xml.to_owned(),
         state: exsolis_common::UiValue::object(),
+        version: 1,
     }));
 }
 

@@ -41,6 +41,7 @@ pub struct EvalStats {
 pub struct ScreenRuntime {
     pub template: WidgetDef,
     pub state: UiValue,
+    pub version: u64,
     pub eval_root: Option<WidgetDef>,
     /// Root entity for mounted screen (set by spawn/mount).
     pub root_entity: Option<bevy_ecs::entity::Entity>,
@@ -74,6 +75,7 @@ impl ScreenRuntime {
         Self {
             template,
             state,
+            version: 0,
             eval_root: None,
             root_entity: None,
             entities: HashMap::new(),
