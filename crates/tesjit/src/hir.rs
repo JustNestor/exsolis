@@ -30,6 +30,10 @@ pub struct Module {
     pub components: Vec<ComponentDecl>,
     /// Systems registered via `export default { update: … }` (or similar).
     pub systems: Vec<SystemExport>,
+    /// Message types declared by the mod (`export default { messages: [...] }`).
+    pub messages: Vec<MessageExport>,
+    /// Intercept registrations (`export default { intercept: [...] }`).
+    pub intercepts: Vec<InterceptExport>,
 }
 
 impl Module {
@@ -57,6 +61,61 @@ pub struct SystemExport {
     pub fn_index: usize,
     /// Function name (stable host lookup; preferred over fn_index).
     pub fn_name: String,
+}
+
+/// A message type declared by the mod manifest.
+#[derive(Clone, Debug)]
+pub struct MessageExport {
+    pub name: String,
+    pub span: Span,
+}
+
+/// Interceptor priority (matches ADR-0003 / spec).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Priority {
+    First,
+    Early,
+    #[default]
+    Normal,
+    Late,
+    Last,
+}
+
+impl Priority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::First => "First",
+            Self::Early => "Early",
+            Self::Normal => "Normal",
+            Self::Late => "Late",
+            Self::Last => "Last",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "First" => Some(Self::First),
+            "Early" => Some(Self::Early),
+            "Normal" => Some(Self::Normal),
+            "Late" => Some(Self::Late),
+            "Last" => Some(Self::Last),
+            _ => None,
+        }
+    }
+}
+
+/// An intercept registration declared by the mod manifest.
+#[derive(Clone, Debug)]
+pub struct InterceptExport {
+    /// Name of the system function to invoke.
+    pub system_name: String,
+    /// Resolved index into `Module::functions` (usize::MAX when unresolved).
+    pub fn_index: usize,
+    /// Message type key (typed literal string in source).
+    pub message: String,
+    /// Interceptor priority (defaults to Normal).
+    pub priority: Priority,
+    pub span: Span,
 }
 
 /// Describes one parameter of a system that comes from the host frame

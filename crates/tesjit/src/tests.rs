@@ -1684,3 +1684,163 @@ fn stateless_top_level_forms_still_allowed() {
         .unwrap();
     jit.compile(src).unwrap_or_else(|d| panic!("expected allowed top-level forms to compile: {d:?}"));
 }
+
+fn lower(src: &str) -> super::hir::Module {
+    let src_owned: std::sync::Arc<str> = std::sync::Arc::from(src);
+    let s = super::diag::Src::new("<test>", src_owned);
+    let host = super::host::HostRegistry::new();
+    let (module, diags) = super::check::Lowerer::run(src, &s, &host);
+    assert!(diags.is_empty(), "expected no diagnostics: {diags:?}");
+    module.expect("module")
+}
+
+#[test]
+fn export_default_manifest_messages_and_intercepts_parse() {
+    let src = r#"
+        function protect_spawn(): void {}
+        function on_damage(): void {}
+        export default {
+            messages: [DamageMsg, OtherMsg],
+            intercept: [
+                { system: protect_spawn, message: "PlaceBlockRequested", priority: Priority.Early },
+                { system: on_damage, message: "DamageMsg" }
+            ]
+        }
+    "#;
+    let m = lower(src);
+    assert!(m.systems.is_empty(), "manifest should not create stage systems");
+    assert_eq!(m.messages.len(), 2);
+    assert_eq!(m.messages[0].name, "DamageMsg");
+    assert_eq!(m.messages[1].name, "OtherMsg");
+
+    assert_eq!(m.intercepts.len(), 2);
+    assert_eq!(m.intercepts[0].system_name, "protect_spawn");
+    assert_eq!(m.intercepts[0].message, "PlaceBlockRequested");
+    assert_eq!(m.intercepts[0].priority, super::hir::Priority::Early);
+    assert_ne!(m.intercepts[0].fn_index, usize::MAX);
+
+    assert_eq!(m.intercepts[1].system_name, "on_damage");
+    assert_eq!(m.intercepts[1].message, "DamageMsg");
+    assert_eq!(m.intercepts[1].priority, super::hir::Priority::Normal, "missing priority defaults to Normal");
+    assert_ne!(m.intercepts[1].fn_index, usize::MAX);
+}
+
+#[test]
+fn export_default_manifest_supports_mixed_stage_and_manifest() {
+    let src = r#"
+        function tick(): void {}
+        function protect_spawn(): void {}
+        export default {
+            update: tick,
+            messages: [DamageMsg],
+            intercept: [
+                { system: protect_spawn, message: "PlaceBlockRequested", priority: Priority.Last }
+            ]
+        }
+    "#;
+    let m = lower(src);
+    assert_eq!(m.systems.len(), 1);
+    assert_eq!(m.systems[0].stage, "update");
+    assert_eq!(m.systems[0].fn_name, "tick");
+    assert_ne!(m.systems[0].fn_index, usize::MAX);
+    assert_eq!(m.messages.len(), 1);
+    assert_eq!(m.messages[0].name, "DamageMsg");
+    assert_eq!(m.intercepts.len(), 1);
+    assert_eq!(m.intercepts[0].priority, super::hir::Priority::Last);
+}
+
+#[test]
+fn export_default_manifest_rejects_invalid_shapes() {
+    // messages must be array of identifiers
+    let diags = errors(r#"
+        export default { messages: "nope" }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("`messages` must be an array")), "{diags:?}");
+
+    let diags = errors(r#"
+        export default { messages: ["oops"] }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("`messages` entries must be identifiers")), "{diags:?}");
+
+    let diags = errors(r#"
+        function s(): void {}
+        export default { intercept: [s] }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("`intercept` entries must be object literals")), "{diags:?}");
+
+    let diags = errors(r#"
+        function s(): void {}
+        export default { intercept: { system: s, message: "X" } }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("`intercept` must be an array")), "{diags:?}");
+}
+
+#[test]
+fn export_default_manifest_rejects_missing_message_key() {
+    let diags = errors(r#"
+        function protect_spawn(): void {}
+        export default {
+            intercept: [
+                { system: protect_spawn, priority: Priority.Early }
+            ]
+        }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("missing required `message`")), "{diags:?}");
+
+    let diags = errors(r#"
+        export default {
+            intercept: [
+                { message: "PlaceBlockRequested" }
+            ]
+        }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("missing required `system`")), "{diags:?}");
+}
+
+#[test]
+fn export_default_manifest_rejects_bad_priority() {
+    let diags = errors(r#"
+        function protect_spawn(): void {}
+        export default {
+            intercept: [
+                { system: protect_spawn, message: "PlaceBlockRequested", priority: Priority.Soon }
+            ]
+        }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("Priority.First|Early|Normal|Late|Last")), "{diags:?}");
+
+    let diags = errors(r#"
+        function protect_spawn(): void {}
+        export default {
+            intercept: [
+                { system: protect_spawn, message: "PlaceBlockRequested", priority: "Early" }
+            ]
+        }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("Priority.First|Early|Normal|Late|Last")), "{diags:?}");
+}
+
+#[test]
+fn export_default_manifest_rejects_bad_message_type() {
+    let diags = errors(r#"
+        function protect_spawn(): void {}
+        export default {
+            intercept: [
+                { system: protect_spawn, message: PlaceBlockRequested }
+            ]
+        }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("`message` must be a string literal")), "{diags:?}");
+}
+
+#[test]
+fn export_default_manifest_rejects_unknown_intercept_system() {
+    let diags = errors(r#"
+        export default {
+            intercept: [
+                { system: missing_fn, message: "PlaceBlockRequested" }
+            ]
+        }
+    "#);
+    assert!(diags.iter().any(|d| format!("{d:?}").contains("unknown system `missing_fn`")), "{diags:?}");
+}

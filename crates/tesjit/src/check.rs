@@ -20,8 +20,9 @@ use std::sync::Arc;
 
 use crate::diag::{CompileError, Diagnostics, Src, err};
 use crate::hir::{
-    CallTarget, ComponentDecl, Expr, ExprKind, FnDef, FrameLoad, FrameLoadKind, Intrinsic, Local,
-    Module, PlaceExpr, QueryShape, QueryTerm, Stmt, SystemExport,
+    CallTarget, ComponentDecl, Expr, ExprKind, FnDef, FrameLoad, FrameLoadKind, InterceptExport,
+    Intrinsic, Local, MessageExport, Module, PlaceExpr, Priority, QueryShape, QueryTerm, Stmt,
+    SystemExport,
 };
 use crate::host::{FnKind, HostRegistry, HostSig};
 use crate::ty::{QueryFilter, QueryFilterKind, StructLayout, Ty};
@@ -51,6 +52,8 @@ pub struct Lowerer<'a> {
     types: TypeScope,
     components: Vec<ComponentDecl>,
     systems: Vec<SystemExport>,
+    messages: Vec<MessageExport>,
+    intercepts: Vec<InterceptExport>,
 }
 
 /// Extract the `Function` node of a top-level statement (function declaration,
@@ -79,37 +82,222 @@ impl<'a> Lowerer<'a> {
             types: TypeScope::default(),
             components: Vec::new(),
             systems: Vec::new(),
+            messages: Vec::new(),
+            intercepts: Vec::new(),
         }
     }
 
-    /// Parse `export default { update: sysFn }` into provisional SystemExport entries.
+    /// Parse `export default { ... }` manifest.
+    ///
+    /// Supports:
+    /// - `messages: [MsgA, MsgB]` (message type names)
+    /// - `intercept: [{ system, message, priority? }, ...]`
+    /// - legacy stage mappings like `update: myFn` (kept for backward compat)
     fn parse_default_export(&mut self, obj: &oxc_ast::ast::ObjectExpression<'_>) {
         for prop in &obj.properties {
-            let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(p) = prop else {
+            let ObjectPropertyKind::ObjectProperty(p) = prop else {
                 self.at(obj.span, "spread in export default is not supported");
                 continue;
             };
-            let stage = match &p.key {
-                oxc_ast::ast::PropertyKey::StaticIdentifier(id) => id.name.to_string(),
-                oxc_ast::ast::PropertyKey::StringLiteral(s) => s.value.to_string(),
+            let key = match &p.key {
+                PropertyKey::StaticIdentifier(id) => id.name.to_string(),
+                PropertyKey::StringLiteral(s) => s.value.to_string(),
                 _ => {
-                    self.at(obj.span, "export default keys must be plain identifiers");
+                    self.at(p.span, "export default keys must be plain identifiers");
                     continue;
                 }
             };
-            let fn_name = match &p.value {
-                Expression::Identifier(id) => id.name.to_string(),
+
+            match key.as_str() {
+                "messages" => self.parse_manifest_messages(&p.value, p.span),
+                "intercept" => self.parse_manifest_intercepts(&p.value, p.span),
                 _ => {
-                    self.at(obj.span, "export default values must be function names");
+                    // Existing behavior: stage -> function name.
+                    let fn_name = match &p.value {
+                        Expression::Identifier(id) => id.name.to_string(),
+                        _ => {
+                            self.at(
+                                p.span,
+                                "export default values must be function names (or use `messages`/`intercept` manifest arrays)",
+                            );
+                            continue;
+                        }
+                    };
+                    // Encode fn name until pass-2 resolution (fn_index == MAX).
+                    self.systems.push(SystemExport {
+                        stage: format!("{key}\0{fn_name}"),
+                        fn_index: usize::MAX,
+                        fn_name,
+                    });
+                }
+            }
+        }
+    }
+
+    fn parse_manifest_messages(&mut self, value: &Expression<'_>, span: Span) {
+        let Expression::ArrayExpression(arr) = value else {
+            self.at(span, "`messages` must be an array of message type names");
+            return;
+        };
+        for el in &arr.elements {
+            match el {
+                oxc_ast::ast::ArrayExpressionElement::Identifier(id) => {
+                    self.messages.push(MessageExport {
+                        name: id.name.to_string(),
+                        span: id.span,
+                    });
+                }
+                oxc_ast::ast::ArrayExpressionElement::SpreadElement(s) => {
+                    self.at(s.span, "spread is not supported in `messages`");
+                }
+                oxc_ast::ast::ArrayExpressionElement::Elision(s) => {
+                    self.at(s.span, "holes are not supported in `messages`");
+                }
+                other => {
+                    self.at(other.span(), "`messages` entries must be identifiers");
+                }
+            }
+        }
+    }
+
+    fn parse_manifest_intercepts(&mut self, value: &Expression<'_>, span: Span) {
+        let Expression::ArrayExpression(arr) = value else {
+            self.at(
+                span,
+                "`intercept` must be an array of intercept entry objects",
+            );
+            return;
+        };
+        for el in &arr.elements {
+            match el {
+                oxc_ast::ast::ArrayExpressionElement::ObjectExpression(obj) => {
+                    self.parse_intercept_entry(obj);
+                }
+                oxc_ast::ast::ArrayExpressionElement::SpreadElement(s) => {
+                    self.at(s.span, "spread is not supported in `intercept`");
+                }
+                oxc_ast::ast::ArrayExpressionElement::Elision(s) => {
+                    self.at(s.span, "holes are not supported in `intercept`");
+                }
+                other => {
+                    self.at(
+                        other.span(),
+                        "`intercept` entries must be object literals",
+                    );
+                }
+            }
+        }
+    }
+
+    fn parse_intercept_entry(&mut self, obj: &oxc_ast::ast::ObjectExpression<'_>) {
+        let mut system_name: Option<(String, Span)> = None;
+        let mut message: Option<(String, Span)> = None;
+        let mut priority: Option<Priority> = None;
+        let mut priority_span: Option<Span> = None;
+
+        for prop in &obj.properties {
+            let ObjectPropertyKind::ObjectProperty(p) = prop else {
+                self.at(obj.span, "spread is not supported in intercept entries");
+                continue;
+            };
+            let key = match &p.key {
+                PropertyKey::StaticIdentifier(id) => id.name.to_string(),
+                PropertyKey::StringLiteral(s) => s.value.to_string(),
+                _ => {
+                    self.at(p.span, "intercept entry keys must be plain identifiers");
                     continue;
                 }
             };
-            // Encode fn name until pass-2 resolution (fn_index == MAX).
-            self.systems.push(SystemExport {
-                stage: format!("{stage}\0{fn_name}"),
-                fn_index: usize::MAX,
-                fn_name: fn_name.clone(),
-            });
+            match key.as_str() {
+                "system" => match &p.value {
+                    Expression::Identifier(id) => {
+                        system_name = Some((id.name.to_string(), p.span));
+                    }
+                    _ => {
+                        self.at(p.span, "`system` must be a function identifier");
+                    }
+                },
+                "message" => match &p.value {
+                    Expression::StringLiteral(s) => {
+                        message = Some((s.value.to_string(), p.span));
+                    }
+                    _ => {
+                        self.at(
+                            p.span,
+                            "`message` must be a string literal message type key",
+                        );
+                    }
+                },
+                "priority" => {
+                    priority_span = Some(p.span);
+                    priority = self.parse_priority_expr(&p.value, p.span);
+                }
+                _ => {
+                    self.at(p.span, format!("unknown intercept entry field `{key}`"));
+                }
+            }
+        }
+
+        let Some((system_name, _)) = system_name else {
+            self.at(obj.span, "intercept entry is missing required `system` field");
+            return;
+        };
+        let Some((message, _)) = message else {
+            self.at(
+                obj.span,
+                "intercept entry is missing required `message` field",
+            );
+            return;
+        };
+        let priority = priority.unwrap_or_else(|| {
+            // Missing priority defaults to Normal. If an invalid priority was
+            // provided we already emitted a diagnostic and keep default to
+            // continue collecting other errors.
+            let _ = priority_span;
+            Priority::Normal
+        });
+
+        self.intercepts.push(InterceptExport {
+            system_name,
+            fn_index: usize::MAX,
+            message,
+            priority,
+            span: obj.span,
+        });
+    }
+
+    fn parse_priority_expr(&mut self, expr: &Expression<'_>, span: Span) -> Option<Priority> {
+        let name = match expr {
+            Expression::Identifier(id) => id.name.to_string(),
+            Expression::StaticMemberExpression(m) => {
+                // Accept Priority.Early (preferred). Optionally enforce object name.
+                let obj_is_priority = matches!(&m.object, Expression::Identifier(id) if id.name == "Priority");
+                if !obj_is_priority {
+                    self.at(
+                        span,
+                        "`priority` must be `Priority.First|Early|Normal|Late|Last`",
+                    );
+                    return None;
+                }
+                m.property.name.to_string()
+            }
+            _ => {
+                self.at(
+                    span,
+                    "`priority` must be `Priority.First|Early|Normal|Late|Last`",
+                );
+                return None;
+            }
+        };
+        match Priority::from_name(&name) {
+            Some(p) => Some(p),
+            None => {
+                self.at(
+                    span,
+                    "`priority` must be one of `Priority.First|Early|Normal|Late|Last`",
+                );
+                None
+            }
         }
     }
 
@@ -533,10 +721,30 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        // Resolve intercept system names → indices.
+        let mut intercepts = std::mem::take(&mut self.intercepts);
+        for ic in &mut intercepts {
+            if ic.fn_index == usize::MAX {
+                if let Some(idx) = functions.iter().position(|f| f.name == ic.system_name) {
+                    ic.fn_index = idx;
+                } else {
+                    self.at(
+                        ic.span,
+                        format!(
+                            "intercept entry references unknown system `{}`",
+                            ic.system_name
+                        ),
+                    );
+                }
+            }
+        }
+
         Module {
             functions,
             components: std::mem::take(&mut self.components),
             systems,
+            messages: std::mem::take(&mut self.messages),
+            intercepts,
         }
     }
 
