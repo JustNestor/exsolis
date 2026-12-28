@@ -3410,10 +3410,12 @@ impl Plugin for TsScriptingPlugin {
                     // everything that happened this frame for both backends.
                     .after(crate::events::dispatch_incoming)
                     .after(crate::ui::dispatch_ui_packets)
-                    // Engine intercept bridge: TS sees PlaceBlockRequested inbox
-                    // after intercept phase and before default handler.
+                    // Engine intercept bridge: TS sees request inboxes after intercept
+                    // phase and before default handlers.
                     .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::PlaceBlockRequested>)
-                    .before(crate::interaction::handle_place_block),
+                    .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::BreakBlockRequested>)
+                    .before(crate::interaction::handle_place_block)
+                    .before(crate::interaction::handle_break_block),
             )
             .add_systems(
                 Update,
@@ -3478,6 +3480,15 @@ struct PlaceBlockRequestedTs {
     _pad: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct BreakBlockRequestedTs {
+    player_id: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+}
+
 fn face_to_i32(face: exsolis_common::Face) -> i32 {
     match face {
         exsolis_common::Face::Top => 0,
@@ -3502,42 +3513,70 @@ fn i32_to_face(v: i32) -> exsolis_common::Face {
 
 fn stage_engine_intercept_messages(world: &mut World, runtime: &TsRuntime) {
     // PlaceBlockRequested (proof slice)
-    let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>() else {
-        return;
-    };
-    if inbox.records.is_empty() {
-        runtime.stage_engine_message_inbox("PlaceBlockRequested", Vec::new());
-        return;
+    if let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>() {
+        if inbox.records.is_empty() {
+            runtime.stage_engine_message_inbox("PlaceBlockRequested", Vec::new());
+        } else {
+            let blocks = world.get_resource::<crate::blocks::ServerBlocks>();
+            let payloads: Vec<Vec<u8>> = inbox
+                .records
+                .iter()
+                .map(|rec| {
+                    let p = rec.payload();
+                    let kind_id = blocks
+                        .and_then(|b| b.id(&p.kind))
+                        .map(|id| id as i32)
+                        .unwrap_or(-1);
+                    let msg = PlaceBlockRequestedTs {
+                        player_id: p.player_id as i64,
+                        x: p.pos.x,
+                        y: p.pos.y,
+                        z: p.pos.z,
+                        face: face_to_i32(p.face),
+                        kind_id,
+                        _pad: 0,
+                    };
+                    unsafe {
+                        std::slice::from_raw_parts(
+                            (&msg as *const PlaceBlockRequestedTs) as *const u8,
+                            std::mem::size_of::<PlaceBlockRequestedTs>(),
+                        )
+                    }
+                    .to_vec()
+                })
+                .collect();
+            runtime.stage_engine_message_inbox("PlaceBlockRequested", payloads);
+        }
     }
-    let blocks = world.get_resource::<crate::blocks::ServerBlocks>();
-    let payloads: Vec<Vec<u8>> = inbox
-        .records
-        .iter()
-        .map(|rec| {
-            let p = rec.payload();
-            let kind_id = blocks
-                .and_then(|b| b.id(&p.kind))
-                .map(|id| id as i32)
-                .unwrap_or(-1);
-            let msg = PlaceBlockRequestedTs {
-                player_id: p.player_id as i64,
-                x: p.pos.x,
-                y: p.pos.y,
-                z: p.pos.z,
-                face: face_to_i32(p.face),
-                kind_id,
-                _pad: 0,
-            };
-            unsafe {
-                std::slice::from_raw_parts(
-                    (&msg as *const PlaceBlockRequestedTs) as *const u8,
-                    std::mem::size_of::<PlaceBlockRequestedTs>(),
-                )
-            }
-            .to_vec()
-        })
-        .collect();
-    runtime.stage_engine_message_inbox("PlaceBlockRequested", payloads);
+
+    // BreakBlockRequested (proof slice)
+    if let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::BreakBlockRequested>>() {
+        if inbox.records.is_empty() {
+            runtime.stage_engine_message_inbox("BreakBlockRequested", Vec::new());
+        } else {
+            let payloads: Vec<Vec<u8>> = inbox
+                .records
+                .iter()
+                .map(|rec| {
+                    let p = rec.payload();
+                    let msg = BreakBlockRequestedTs {
+                        player_id: p.player_id as i64,
+                        x: p.pos.x,
+                        y: p.pos.y,
+                        z: p.pos.z,
+                    };
+                    unsafe {
+                        std::slice::from_raw_parts(
+                            (&msg as *const BreakBlockRequestedTs) as *const u8,
+                            std::mem::size_of::<BreakBlockRequestedTs>(),
+                        )
+                    }
+                    .to_vec()
+                })
+                .collect();
+            runtime.stage_engine_message_inbox("BreakBlockRequested", payloads);
+        }
+    }
 }
 
 fn apply_engine_intercept_results(world: &mut World, runtime: &TsRuntime) {
@@ -3616,6 +3655,35 @@ fn apply_engine_intercept_results(world: &mut World, runtime: &TsRuntime) {
                 "ts:update_system",
                 crate::message_intercept::Priority::Normal,
             ),
+            _ => {}
+        }
+    }
+
+    // BreakBlockRequested (proof slice)
+    let results = runtime.take_engine_message_results("BreakBlockRequested");
+    if results.is_empty() {
+        return;
+    }
+    let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::InterceptInbox<crate::interaction::BreakBlockRequested>>() else {
+        return;
+    };
+    for (rec, res) in inbox.records.iter_mut().zip(results.into_iter()) {
+        if res.payload.len() == std::mem::size_of::<BreakBlockRequestedTs>() {
+            let ts = unsafe { *(res.payload.as_ptr() as *const BreakBlockRequestedTs) };
+            let new_pos = exsolis_common::BlockPos::new(ts.x, ts.y, ts.z);
+            let new_player_id = ts.player_id as u64;
+            let changed = rec.payload().player_id != new_player_id || rec.payload().pos != new_pos;
+            let payload = if changed {
+                rec.mutate("ts:update_system", crate::message_intercept::Priority::Normal)
+            } else {
+                rec.payload_mut_untracked()
+            };
+            payload.player_id = new_player_id;
+            payload.pos = new_pos;
+        }
+        match res.status {
+            1 => rec.set_status(crate::message_intercept::MessageStatus::Handled, "ts:update_system", crate::message_intercept::Priority::Normal),
+            2 => rec.set_status(crate::message_intercept::MessageStatus::Canceled, "ts:update_system", crate::message_intercept::Priority::Normal),
             _ => {}
         }
     }

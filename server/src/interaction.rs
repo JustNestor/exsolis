@@ -46,6 +46,7 @@ pub struct InteractionPlugin;
 impl Plugin for InteractionPlugin {
     fn build(&self, app: &mut App) {
         message_intercept::init_intercept::<PlaceBlockRequested>(app);
+        message_intercept::init_intercept::<BreakBlockRequested>(app);
         app.add_message::<PlaceBlockRequested>()
             .add_message::<BreakBlockRequested>()
             .add_message::<BreakBlockApplied>()
@@ -57,6 +58,7 @@ impl Plugin for InteractionPlugin {
                     handle_select_hotbar,
                     (
                         message_intercept::intercept_phase_clone::<PlaceBlockRequested>,
+                        message_intercept::intercept_phase_clone::<BreakBlockRequested>,
                         handle_place_block,
                         handle_break_block,
                     )
@@ -80,7 +82,7 @@ pub struct PlaceBlockRequested {
     pub face: exsolis_common::Face,
 }
 
-#[derive(Message)]
+#[derive(Message, Clone, Debug)]
 pub struct BreakBlockRequested {
     pub player_id: PlayerId,
     pub pos: BlockPos,
@@ -706,7 +708,7 @@ fn block_entity_state(pos: exsolis_common::BlockPos) -> EntityState {
 }
 
 pub(crate) fn handle_break_block(
-    mut events: MessageReader<BreakBlockRequested>,
+    inbox: Res<crate::message_intercept::InterceptInbox<BreakBlockRequested>>,
     player_map: Res<PlayerMap>,
     positions: Query<&PlayerPosition>,
     mut inventories: Query<&mut Inventory>,
@@ -721,7 +723,15 @@ pub(crate) fn handle_break_block(
     mut hotbar_log: ResMut<HotbarSyncLog>,
     mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
-    for ev in events.read() {
+    for rec in inbox.records.iter() {
+        if !rec.status().is_pass() {
+            debug!(
+                "[BreakBlock] Skipping {:?} for PlayerId {:?} at {:?} (status={:?})",
+                rec.payload(), rec.payload().player_id, rec.payload().pos, rec.status()
+            );
+            continue;
+        }
+        let ev = rec.payload();
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
             warn!("[BreakBlock] Player ID {:?} not in PlayerMap", ev.player_id);
             continue;
