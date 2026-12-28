@@ -1060,7 +1060,10 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
             }
             ExprKind::MessageMutate { ctx, .. } => {
                 let ctx_ptr = self.expr(b, ctx);
-                b.ins().load(types::I64, mem_flags(), ctx_ptr, 0)
+                let sig = self.sig_of("__tesjit_msg_mutate").expect("__tesjit_msg_mutate declared");
+                let fref = self.module.declare_func_in_func(sig.id, b.func);
+                let call = b.ins().call(fref, &[ctx_ptr]);
+                b.inst_results(call)[0]
             }
             ExprKind::MessageSetStatus { ctx, status } => {
                 let ctx_ptr = self.expr(b, ctx);

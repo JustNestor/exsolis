@@ -213,6 +213,8 @@ pub struct TesjitRuntime {
     msg_inboxes: RefCell<std::collections::HashMap<u64, MsgInboxState>>,
     /// Message outboxes keyed by message type id.
     msg_outboxes: RefCell<std::collections::HashMap<u64, MsgOutboxState>>,
+    /// Audit marks: (message type id, action code 1=mutate).
+    msg_audits: RefCell<Vec<(u64, u8)>>,
 }
 
 /// Stable FNV-1a hash for message/type names used as runtime keys.
@@ -335,6 +337,7 @@ impl TesjitRuntime {
             regions: RefCell::new(Vec::new()),
             msg_inboxes: RefCell::new(std::collections::HashMap::new()),
             msg_outboxes: RefCell::new(std::collections::HashMap::new()),
+            msg_audits: RefCell::new(Vec::new()),
         }
     }
 
@@ -1097,6 +1100,13 @@ pub extern "C" fn __tesjit_msg_ctx(reader: *mut u8, index: i64) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn __tesjit_msg_mutate(ctx: *mut u8) -> *mut u8 {
+    if ctx.is_null() { return std::ptr::null_mut(); }
+    let c = unsafe { &*(ctx as *const MsgCtx) };
+    current().msg_audits.borrow_mut().push((c.msg_type, 1u8)); // 1=mutate
+    c.payload_ptr
+}
+
 pub extern "C" fn __tesjit_msg_write(writer: *mut u8, payload: *mut u8, payload_size: i64, _payload_align: i64) {
     if writer.is_null() || payload.is_null() || payload_size < 0 { return; }
     let handle = unsafe { &*(writer as *const MsgWriterHandle) };
@@ -1202,6 +1212,7 @@ pub fn symbols() -> Vec<(&'static str, *const u8)> {
         ("__tesjit_msg_len", __tesjit_msg_len as *const u8),
         ("__tesjit_msg_ctx", __tesjit_msg_ctx as *const u8),
         ("__tesjit_msg_write", __tesjit_msg_write as *const u8),
+        ("__tesjit_msg_mutate", __tesjit_msg_mutate as *const u8),
         ("__tesjit_msg_set_status", __tesjit_msg_set_status as *const u8),
         ("__tesjit_msg_attach", __tesjit_msg_attach as *const u8),
         ("__tesjit_msg_has", __tesjit_msg_has as *const u8),
