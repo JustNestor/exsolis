@@ -3,7 +3,11 @@ log*
 /exsolis*.log*
 temp
 tools
-assets/ui/fastfetch.png
+
+# Asset content (served by server / mod packs) - not committed
+/assets/
+mods/**/assets/
+examples/**/assets/
 
 crates/fastpak/goldclient_test.pak
 .exsolis/
