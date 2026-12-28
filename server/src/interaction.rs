@@ -64,9 +64,12 @@ impl Plugin for InteractionPlugin {
                         handle_break_block,
                     )
                         .chain(),
-                    (message_intercept::intercept_phase_clone::<UseBlockRequested>, handle_use_block).chain(),
+                    (
+                        message_intercept::intercept_phase_clone::<UseBlockRequested>,
+                        handle_use_block,
+                    )
+                        .chain(),
                 )
-                    .chain()
                     .after(crate::events::dispatch_incoming)
                     .in_set(net::GameplaySet),
             );
