@@ -3549,76 +3549,114 @@ fn i32_to_face(v: i32) -> exsolis_common::Face {
     }
 }
 
-fn stage_engine_intercept_messages(world: &mut World, runtime: &TsRuntime) {
-    // PlaceBlockRequested (proof slice)
-    if let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>() {
-        if inbox.records.is_empty() {
-            runtime.stage_engine_message_inbox("PlaceBlockRequested", Vec::new());
-        } else {
-            let blocks = world.get_resource::<crate::blocks::ServerBlocks>();
-            let payloads: Vec<Vec<u8>> = inbox
-                .records
-                .iter()
-                .map(|rec| {
-                    let p = rec.payload();
-                    let kind_id = blocks
-                        .and_then(|b| b.id(&p.kind))
-                        .map(|id| id as i32)
-                        .unwrap_or(-1);
-                    let msg = PlaceBlockRequestedTs {
-                        player_id: p.player_id as i64,
-                        x: p.pos.x,
-                        y: p.pos.y,
-                        z: p.pos.z,
-                        face: face_to_i32(p.face),
-                        kind_id,
-                        _pad: 0,
-                    };
-                    unsafe {
-                        std::slice::from_raw_parts(
-                            (&msg as *const PlaceBlockRequestedTs) as *const u8,
-                            std::mem::size_of::<PlaceBlockRequestedTs>(),
-                        )
-                    }
-                    .to_vec()
-                })
-                .collect();
-            runtime.stage_engine_message_inbox("PlaceBlockRequested", payloads);
-        }
-    }
+/// Declarative bridge between a Rust engine intercept inbox and the TS runtime.
+///
+/// Adding a new engine message type is one entry in [`ENGINE_INTERCEPT_BRIDGES`]
+/// plus a pair of small stage/apply functions. Behavior is identical to the
+/// previous hand-written per-message code.
+struct EngineInterceptBridge {
+    name: &'static str,
+    stage: fn(&mut World, &TsRuntime),
+    apply: fn(&mut World, &TsRuntime),
+}
 
-    // BreakBlockRequested (proof slice)
-    if let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::BreakBlockRequested>>() {
-        if inbox.records.is_empty() {
-            runtime.stage_engine_message_inbox("BreakBlockRequested", Vec::new());
-        } else {
-            let payloads: Vec<Vec<u8>> = inbox
-                .records
-                .iter()
-                .map(|rec| {
-                    let p = rec.payload();
-                    let msg = BreakBlockRequestedTs {
-                        player_id: p.player_id as i64,
-                        x: p.pos.x,
-                        y: p.pos.y,
-                        z: p.pos.z,
-                    };
-                    unsafe {
-                        std::slice::from_raw_parts(
-                            (&msg as *const BreakBlockRequestedTs) as *const u8,
-                            std::mem::size_of::<BreakBlockRequestedTs>(),
-                        )
-                    }
-                    .to_vec()
-                })
-                .collect();
-            runtime.stage_engine_message_inbox("BreakBlockRequested", payloads);
-        }
+const ENGINE_INTERCEPT_BRIDGES: &[EngineInterceptBridge] = &[
+    EngineInterceptBridge {
+        name: "PlaceBlockRequested",
+        stage: stage_place_block_intercept,
+        apply: apply_place_block_intercept,
+    },
+    EngineInterceptBridge {
+        name: "BreakBlockRequested",
+        stage: stage_break_block_intercept,
+        apply: apply_break_block_intercept,
+    },
+];
+
+fn stage_engine_intercept_messages(world: &mut World, runtime: &TsRuntime) {
+    for bridge in ENGINE_INTERCEPT_BRIDGES {
+        (bridge.stage)(world, runtime);
     }
 }
 
 fn apply_engine_intercept_results(world: &mut World, runtime: &TsRuntime) {
     // Single-mod assumption for now: first staged result wins (deterministic mod order).
+    for bridge in ENGINE_INTERCEPT_BRIDGES {
+        (bridge.apply)(world, runtime);
+    }
+}
+
+fn stage_place_block_intercept(world: &mut World, runtime: &TsRuntime) {
+    let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>() else {
+        return;
+    };
+    if inbox.records.is_empty() {
+        runtime.stage_engine_message_inbox("PlaceBlockRequested", Vec::new());
+        return;
+    }
+    let blocks = world.get_resource::<crate::blocks::ServerBlocks>();
+    let payloads: Vec<Vec<u8>> = inbox
+        .records
+        .iter()
+        .map(|rec| {
+            let p = rec.payload();
+            let kind_id = blocks
+                .and_then(|b| b.id(&p.kind))
+                .map(|id| id as i32)
+                .unwrap_or(-1);
+            let msg = PlaceBlockRequestedTs {
+                player_id: p.player_id as i64,
+                x: p.pos.x,
+                y: p.pos.y,
+                z: p.pos.z,
+                face: face_to_i32(p.face),
+                kind_id,
+                _pad: 0,
+            };
+            unsafe {
+                std::slice::from_raw_parts(
+                    (&msg as *const PlaceBlockRequestedTs) as *const u8,
+                    std::mem::size_of::<PlaceBlockRequestedTs>(),
+                )
+            }
+            .to_vec()
+        })
+        .collect();
+    runtime.stage_engine_message_inbox("PlaceBlockRequested", payloads);
+}
+
+fn stage_break_block_intercept(world: &mut World, runtime: &TsRuntime) {
+    let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::BreakBlockRequested>>() else {
+        return;
+    };
+    if inbox.records.is_empty() {
+        runtime.stage_engine_message_inbox("BreakBlockRequested", Vec::new());
+        return;
+    }
+    let payloads: Vec<Vec<u8>> = inbox
+        .records
+        .iter()
+        .map(|rec| {
+            let p = rec.payload();
+            let msg = BreakBlockRequestedTs {
+                player_id: p.player_id as i64,
+                x: p.pos.x,
+                y: p.pos.y,
+                z: p.pos.z,
+            };
+            unsafe {
+                std::slice::from_raw_parts(
+                    (&msg as *const BreakBlockRequestedTs) as *const u8,
+                    std::mem::size_of::<BreakBlockRequestedTs>(),
+                )
+            }
+            .to_vec()
+        })
+        .collect();
+    runtime.stage_engine_message_inbox("BreakBlockRequested", payloads);
+}
+
+fn apply_place_block_intercept(world: &mut World, runtime: &TsRuntime) {
     let results = runtime.take_engine_message_results("PlaceBlockRequested");
     if results.is_empty() {
         return;
@@ -3696,8 +3734,9 @@ fn apply_engine_intercept_results(world: &mut World, runtime: &TsRuntime) {
             _ => {}
         }
     }
+}
 
-    // BreakBlockRequested (proof slice)
+fn apply_break_block_intercept(world: &mut World, runtime: &TsRuntime) {
     let results = runtime.take_engine_message_results("BreakBlockRequested");
     if results.is_empty() {
         return;
@@ -5146,6 +5185,77 @@ mod tests {
         assert!(matches!(rec.payload().face, exsolis_common::Face::Top));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_break_block_message_is_visible_to_ts_and_status_propagates() {
+        let dir = mods_dir(&[(
+            "break.ts",
+            r#"
+            interface BreakBlockRequested {
+              player_id: i64;
+              x: i32;
+              y: i32;
+              z: i32;
+            }
+
+            export function on_tick(): void {}
+
+            export function tick(r: MessageReader<BreakBlockRequested>): void {
+              for (const msg of r) {
+                const d = msg.mutate();
+                d.x = d.x + 5 as i32;
+                d.y = d.y + 6 as i32;
+                d.z = d.z + 7 as i32;
+                msg.set_status(MessageStatus.Handled);
+              }
+            }
+
+            export default { messages: [BreakBlockRequested], update: tick }
+            "#,
+        )]);
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        assert_eq!(runtime.mods.len(), 1);
+
+        let mut world = World::new();
+        world.insert_resource(crate::message_intercept::InterceptInbox::<
+            crate::interaction::BreakBlockRequested,
+        >::default());
+        {
+            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
+                crate::interaction::BreakBlockRequested,
+            >>();
+            inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::BreakBlockRequested {
+                    player_id: 9,
+                    pos: exsolis_common::BlockPos::new(10, 20, 30),
+                },
+            ));
+        }
+        world.insert_resource(runtime);
+
+        ts_tick_system(&mut world);
+
+        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+            crate::interaction::BreakBlockRequested,
+        >>();
+        assert_eq!(inbox.records.len(), 1);
+        let rec = &inbox.records[0];
+        assert_eq!(rec.status(), crate::message_intercept::MessageStatus::Handled);
+        assert_eq!(rec.payload().pos.x, 15);
+        assert_eq!(rec.payload().pos.y, 26);
+        assert_eq!(rec.payload().pos.z, 37);
+        assert_eq!(rec.payload().player_id, 9);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_intercept_bridge_registry_is_declarative() {
+        let names: Vec<&str> = ENGINE_INTERCEPT_BRIDGES.iter().map(|b| b.name).collect();
+        assert_eq!(names, vec!["PlaceBlockRequested", "BreakBlockRequested"]);
     }
 
     #[test]
