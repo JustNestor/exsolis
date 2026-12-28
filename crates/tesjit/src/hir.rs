@@ -528,6 +528,12 @@ pub enum ExprKind {
     PlaceRead {
         place: PlaceExpr,
     },
+    /// Read a struct field from an arbitrary base pointer expression.
+    /// Used when the base is not a local-backed place (e.g. `opt.unwrap().field`).
+    FieldRead {
+        base: Box<Expr>,
+        offset: u64,
+    },
     PlaceWrite {
         place: PlaceExpr,
         op: Option<BinaryOperator>,

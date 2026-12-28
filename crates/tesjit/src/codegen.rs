@@ -1048,6 +1048,15 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
                     b.ins().load(e.ty.clif(), mem_flags(), ptr, 0)
                 }
             }
+            ExprKind::FieldRead { base, offset } => {
+                let base_ptr = self.expr(b, base);
+                let ptr = self.offset_pointer(b, base_ptr, *offset);
+                if matches!(e.ty, Ty::Struct(_) | Ty::OwnedStruct(_)) {
+                    ptr
+                } else {
+                    b.ins().load(e.ty.clif(), mem_flags(), ptr, 0)
+                }
+            }
             ExprKind::PlaceWrite { place, op, value } => {
                 let ptr = self.place_pointer(b, place);
                 let mut value = self.expr(b, value);

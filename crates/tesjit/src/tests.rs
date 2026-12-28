@@ -1899,6 +1899,47 @@ fn message_get_struct_attachment_shape() {
 }
 
 #[test]
+fn message_get_struct_unwrap_field_access() {
+    let src = r#"
+        interface M { v: i64; }
+        interface Tag { x: i64; y: i64; }
+
+        export function reader(r: MessageReader<M>): void {
+            for (const msg of r) {
+                const d = msg.mutate();
+                const t: Tag = { x: 40 as i64, y: 2 as i64 };
+                msg.attach<Tag>(t);
+                const got = msg.get<Tag>();
+                if (got.isSome()) {
+                    d.v = d.v + got.unwrap().x;
+                }
+                // chained form (attachment is present)
+                d.v = d.v + msg.get<Tag>().unwrap().y;
+            }
+        }
+
+        export default { messages: [M, Tag] }
+    "#;
+    let mut jit = JitBuilder::new("<msg-unwrap-field>", std::sync::Arc::from(src))
+        .build()
+        .unwrap();
+    jit.compile(src).unwrap();
+    let compiled = jit.finish().unwrap();
+    compiled.runtime().reset_fuel(super::runtime::DEFAULT_FUEL);
+    compiled.runtime().reset_msg_inbox("M");
+    compiled
+        .runtime()
+        .push_msg_inbox_record("M", 7i64.to_le_bytes().to_vec());
+    let inbox = compiled.runtime().msg_inbox_ptr("M") as i64;
+    unsafe {
+        compiled.call_void("reader", &[inbox]);
+    }
+    let v = unsafe { *(compiled.runtime().msg_ctx_payload_ptr("M", 0).unwrap() as *const i64) };
+    // 7 + 40 + 2 = 49
+    assert_eq!(v, 49);
+}
+
+#[test]
 fn message_mutate_records_rich_audit_metadata() {
     let src = r#"
         interface M { v: i64; }

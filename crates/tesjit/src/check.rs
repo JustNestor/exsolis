@@ -1763,9 +1763,23 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                 }
                 let target = self.expr(&m.object, None);
                 if target.ty.struct_layout().is_some() {
+                    let layout = target.ty.struct_layout().unwrap();
+                    let Some(field) = layout.field(m.property.name.as_str()) else {
+                        return self.poison(
+                            m.span,
+                            format!("{} has no field `{}`", layout.name, m.property.name.as_str()),
+                        );
+                    };
                     match self.field_place(&target, m.property.name.as_str()) {
                         Ok((place, ty, _)) => Expr::new(ExprKind::PlaceRead { place }, ty, m.span),
-                        Err(error) => self.poison(m.span, error),
+                        Err(_) => Expr::new(
+                            ExprKind::FieldRead {
+                                base: Box::new(target),
+                                offset: field.offset,
+                            },
+                            field.ty.clone(),
+                            m.span,
+                        ),
                     }
                 } else {
                     self.member_length(&target, m.span)
