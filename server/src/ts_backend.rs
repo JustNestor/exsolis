@@ -2757,9 +2757,9 @@ impl TsRuntime {
                     });
                 }
                 Err(diags) => {
-                    error!("[ts mod] {} failed to compile:", path.display());
+                    error!("[ts mod] {} failed to compile ({} error(s)):", path.display(), diags.len());
                     for d in &diags {
-                        debug!("{d:?}");
+                        error!("[ts mod]   {d:?}");
                     }
                     // Remember the attempt so the next tick does not repeat it.
                     failures.insert(path.clone(), stamp);
