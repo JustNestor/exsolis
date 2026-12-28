@@ -375,6 +375,14 @@ impl<'a> Lowerer<'a> {
                         self.parse_default_export(obj);
                     }
                 }
+                Statement::VariableDeclaration(d) => {
+                    self.reject_top_level_var(d.span);
+                }
+                Statement::ExportDeclaration(e) => {
+                    if let Declaration::VariableDeclaration(d) = &e.declaration {
+                        self.reject_top_level_var(d.span);
+                    }
+                }
                 _ => {}
             }
         }
@@ -634,6 +642,13 @@ impl<'a> Lowerer<'a> {
 
     fn at(&mut self, span: Span, msg: impl Into<String>) {
         self.push(err(self.src, span, msg));
+    }
+
+    fn reject_top_level_var(&mut self, span: Span) {
+        self.at(
+            span,
+            "top-level `let`/`const`/`var` declarations are not allowed in stateless mods; move state into ECS components/resources instead (see ADR-0002)",
+        );
     }
 
     fn push(&mut self, e: CompileError) {

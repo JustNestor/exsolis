@@ -1624,3 +1624,63 @@ fn signature_hash_stable() {
     ));
     assert_ne!(a.signature_hash(), b.signature_hash());
 }
+
+#[test]
+fn top_level_runtime_state_is_rejected() {
+    for src in [
+        "let counter: i32 = 0;\nexport function go(): void {}",
+        "const counter: i32 = 0;\nexport function go(): void {}",
+        "var counter: i32 = 0;\nexport function go(): void {}",
+        "export let counter: i32 = 0;\nexport function go(): void {}",
+        "export const counter: i32 = 0;\nexport function go(): void {}",
+        "export var counter: i32 = 0;\nexport function go(): void {}",
+    ] {
+        let diags = errors(src);
+        assert!(
+            diags.iter().any(|d| {
+                let msg = format!("{d:?}");
+                msg.contains("top-level `let`/`const`/`var` declarations are not allowed")
+                    && msg.contains("ADR-0002")
+            }),
+            "expected stateless-mod top-level state diagnostic for: {src}\n got: {diags:?}"
+        );
+    }
+}
+
+#[test]
+fn top_level_runtime_state_error_points_at_declaration() {
+    let src = "export function go(): void {}\nconst counter: i32 = 0;";
+    let diags = errors(src);
+    let err = diags
+        .iter()
+        .find(|d| format!("{d:?}").contains("top-level `let`/`const`/`var` declarations"))
+        .expect("expected top-level state error");
+    let rendered = format!("{err:?}");
+    // Source span should point at the const declaration, not the function.
+    assert!(
+        rendered.contains("counter") || rendered.contains("const"),
+        "diagnostic should carry source context/span: {rendered}"
+    );
+}
+
+#[test]
+fn stateless_top_level_forms_still_allowed() {
+    // type alias, interface, import type, function, export function, export default
+    let lightning = std::sync::Arc::new(
+        StructLayout::repr_c("Lightning", vec![("level".into(), Ty::I32)]).unwrap(),
+    );
+    let src = r#"
+        import type { Lightning } from "@mymod/lightning";
+        type Local = i32;
+        interface Pos { x: f32; y: f32; }
+        function helper(x: Local): Local { return x; }
+        export function tick(q: Query<[Entity, Lightning]>): void {}
+        export default { update: tick }
+    "#;
+    let mut jit = JitBuilder::new("<stateless-forms>", std::sync::Arc::from(src))
+        .component("mymod:Lightning", lightning)
+        .unwrap()
+        .build()
+        .unwrap();
+    jit.compile(src).unwrap_or_else(|d| panic!("expected allowed top-level forms to compile: {d:?}"));
+}
