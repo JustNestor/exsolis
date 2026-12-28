@@ -412,7 +412,6 @@ fn escape_and_cursor(
     let Ok(mut cursor) = windows.single_mut() else {
         return;
     };
-    let mut closed_by_esc = false;
 
     if keys.just_pressed(KeyCode::Escape) {
         if ui.has_client_modal() {
@@ -431,8 +430,6 @@ fn escape_and_cursor(
                 }));
             }
             ui.close_remote_modals(&mut commands);
-            release(&mut cursor);
-            closed_by_esc = true;
         } else if cursor.grab_mode != CursorGrabMode::None {
             release(&mut cursor);
         } else {
@@ -445,7 +442,7 @@ fn escape_and_cursor(
         if cursor.grab_mode != CursorGrabMode::None || !cursor.visible {
             release(&mut cursor);
         }
-    } else if *had_modal && !closed_by_esc {
+    } else if *had_modal {
         grab(&mut cursor);
     } else if mouse.just_pressed(MouseButton::Left)
         && cursor.grab_mode == CursorGrabMode::None
