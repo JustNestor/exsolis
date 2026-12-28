@@ -3,13 +3,12 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use bevy_ecs::prelude::*;
-
-use bevy_ecs::prelude::*;
 use bevy_tasks::AsyncComputeTaskPool;
 use bevy_tasks::Task as AsyncTask;
 use bevy_tasks::futures_lite::future;
+use bevy_transform::prelude::Transform;
 use exsolis_common::ChunkCoord;
-use glam::IVec3;
+use glam::{IVec3, Vec3};
 
 use crate::{
     blocks::ClientBlocks,
@@ -27,12 +26,21 @@ use super::gpu::{PendingWrite, RenderState, upload_writes};
 /// direction, including up/down, can dirty a burst of neighbours at
 /// once, not just on the horizontal ring the old column-chunk project
 /// dealt with.
-const MAX_MESH_TASKS_STARTED_PER_FRAME: usize = 8;
+const MAX_MESH_TASKS_STARTED_PER_FRAME: usize = 16;
 
-/// Finished meshes allowed to hit the GPU buffer write per frame — turns
-/// a boundary-crossing burst into a smooth trickle instead of a frame
-/// spike.
-const MAX_UPLOADS_PER_FRAME: usize = 4;
+/// Finished meshes allowed to hit the GPU buffer write per frame. Kept
+/// bounded to avoid upload spikes, but generous enough that a ready
+/// chunk appears promptly instead of waiting in a long queue.
+const MAX_UPLOADS_PER_FRAME: usize = 16;
+
+fn chunk_distance_sq(camera_pos: Vec3, coord: ChunkCoord) -> f32 {
+    let center = Vec3::new(
+        (coord.x * crate::chunk::CHUNK_SIZE_I32 + crate::chunk::CHUNK_SIZE_I32 / 2) as f32,
+        (coord.y * crate::chunk::CHUNK_SIZE_I32 + crate::chunk::CHUNK_SIZE_I32 / 2) as f32,
+        (coord.z * crate::chunk::CHUNK_SIZE_I32 + crate::chunk::CHUNK_SIZE_I32 / 2) as f32,
+    );
+    camera_pos.distance_squared(center)
+}
 
 #[derive(Component)]
 pub(crate) struct ChunkMeshUploaded;
@@ -172,6 +180,7 @@ pub(super) fn queue_chunk_meshing(
             Without<ChunkMeshReady>,
         ),
     >,
+    camera: Query<&Transform, With<crate::player::FlyCamera>>,
 ) {
     // Faces bake a bindless texture index into each vertex, so meshing
     // before `TextureManager` exists would bake in nothing. Chunks stay
@@ -192,8 +201,21 @@ pub(super) fn queue_chunk_meshing(
         return;
     };
     let pool = AsyncComputeTaskPool::get();
+    let camera_pos = camera.iter().next().map(|t| t.translation);
 
-    for (entity, chunk) in needs_mesh.iter().take(MAX_MESH_TASKS_STARTED_PER_FRAME) {
+    let mut candidates: Vec<(Entity, Chunk)> = needs_mesh
+        .iter()
+        .map(|(entity, chunk)| (entity, chunk.clone()))
+        .collect();
+    if let Some(cam) = camera_pos {
+        candidates.sort_by(|a, b| {
+            chunk_distance_sq(cam, a.1.coord)
+                .partial_cmp(&chunk_distance_sq(cam, b.1.coord))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+
+    for (entity, chunk) in candidates.into_iter().take(MAX_MESH_TASKS_STARTED_PER_FRAME) {
         let mut neighbor_chunks = HashMap::with_capacity_and_hasher(7, Default::default());
         neighbor_chunks.insert(IVec3::ZERO, chunk.clone());
         let mut seen_mask = 0u8;
@@ -259,7 +281,8 @@ pub(super) fn upload_ready_chunk_meshes(
     mut commands: Commands,
     vk: Res<VulkanContext>,
     mut render_state: ResMut<RenderState>,
-    mut ready: Query<(Entity, &mut ChunkMeshReady)>,
+    mut ready: Query<(Entity, &mut ChunkMeshReady, Option<&Chunk>)>,
+    camera: Query<&Transform, With<crate::player::FlyCamera>>,
 ) {
     struct Pending {
         entity: Entity,
@@ -267,8 +290,29 @@ pub(super) fn upload_ready_chunk_meshes(
         indices: Vec<u32>,
     }
 
+    let camera_pos = camera.iter().next().map(|t| t.translation);
+    let mut candidates: Vec<(Entity, f32)> = ready
+        .iter()
+        .map(|(entity, _, chunk)| {
+            let dist = match (camera_pos, chunk) {
+                (Some(cam), Some(chunk)) => chunk_distance_sq(cam, chunk.coord),
+                _ => 0.0,
+            };
+            (entity, dist)
+        })
+        .collect();
+    if camera_pos.is_some() {
+        candidates.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    }
+    candidates.truncate(MAX_UPLOADS_PER_FRAME);
+    let selected: std::collections::HashSet<Entity> =
+        candidates.into_iter().map(|(entity, _)| entity).collect();
+
     let mut pending: Vec<Pending> = Vec::new();
-    for (entity, mut mesh_ready) in ready.iter_mut().take(MAX_UPLOADS_PER_FRAME) {
+    for (entity, mut mesh_ready, _) in &mut ready {
+        if !selected.contains(&entity) {
+            continue;
+        }
         let mesh = std::mem::take(&mut mesh_ready.0);
         let (vertices, indices) = mesh.merged();
         pending.push(Pending {
