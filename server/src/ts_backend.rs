@@ -36,7 +36,7 @@
 //! is logged with the mod name and the mod keeps running on the next call —
 //! one buggy mod never takes the server down.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -767,6 +767,18 @@ fn host_fns() -> Vec<HostFn> {
             host_give_block_name as *const u8,
         ),
         HostFn::new(
+            "inventory_set_held",
+            vec![Ty::Str, Ty::Str, Ty::I32],
+            Ty::Void,
+            host_inventory_set_held as *const u8,
+        ),
+        HostFn::new(
+            "inventory_clear_held",
+            vec![Ty::Str],
+            Ty::Void,
+            host_inventory_clear_held as *const u8,
+        ),
+        HostFn::new(
             "stash_held",
             vec![Ty::Str],
             Ty::Void,
@@ -819,6 +831,12 @@ fn host_fns() -> Vec<HostFn> {
             vec![Ty::Str],
             Ty::Bool,
             host_ui_action_is_right as *const u8,
+        ),
+        HostFn::new(
+            "ui_action_is_shift",
+            vec![Ty::Str],
+            Ty::Bool,
+            host_ui_action_is_shift as *const u8,
         ),
         HostFn::new(
             "inventory_selected",
@@ -1574,8 +1592,11 @@ fn block_catalog_from_registry(
     blocks: &exsolis_common::BlockRegistry,
     names: Vec<String>,
 ) -> Vec<(String, String)> {
+    let mut seen = HashSet::with_capacity(names.len());
     names
         .into_iter()
+        .filter(|name| !is_animated_compass_model(name))
+        .filter(|name| seen.insert(name.clone()))
         .map(|name| {
             let prefix = if blocks
                 .id(&name)
@@ -1590,6 +1611,13 @@ fn block_catalog_from_registry(
             (name, img)
         })
         .collect()
+}
+
+fn is_animated_compass_model(name: &str) -> bool {
+    let Some(stem) = name.strip_prefix("minecraft:") else {
+        return false;
+    };
+    stem.starts_with("compass_") || stem.starts_with("recovery_compass_")
 }
 
 fn json_to_ui_value(v: serde_json::Value) -> exsolis_common::UiValue {
@@ -1992,6 +2020,35 @@ extern "C" fn host_give_block_name(player: i64, name: i64, count: i32) {
     });
 }
 
+extern "C" fn host_inventory_set_held(player: i64, name: i64, count: i32) {
+    let (player, name) = unsafe { (ts_str(player), ts_str(name)) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: inventory_set_held bad player id");
+        return;
+    };
+    if name.is_empty() || count <= 0 {
+        warn!("ts mod: inventory_set_held requires an item name and positive count");
+        return;
+    }
+    let amount = count.clamp(1, i32::from(exsolis_common::inventory::MAX_STACK)) as u8;
+    queue(ScriptRequest::SetHeld {
+        player_id,
+        item: Some((name, amount)),
+    });
+}
+
+extern "C" fn host_inventory_clear_held(player: i64) {
+    let player = unsafe { ts_str(player) };
+    let Some(player_id) = parse_player_id(&player) else {
+        warn!("ts mod: inventory_clear_held bad player id");
+        return;
+    };
+    queue(ScriptRequest::SetHeld {
+        player_id,
+        item: None,
+    });
+}
+
 extern "C" fn host_stash_held(player: i64) {
     let player = unsafe { ts_str(player) };
     let Some(player_id) = parse_player_id(&player) else {
@@ -2069,6 +2126,10 @@ fn ui_action_is_right_str(data: &str) -> bool {
     ui_action_tokens(data).iter().any(|t| *t == "right")
 }
 
+fn ui_action_is_shift_str(data: &str) -> bool {
+    ui_action_tokens(data).iter().any(|t| *t == "shift")
+}
+
 extern "C" fn host_ui_action_arg(data: i64) -> i64 {
     let data = unsafe { ts_str(data) };
     tesjit::runtime::host_string(parse_ui_action_arg(&data))
@@ -2078,6 +2139,11 @@ extern "C" fn host_ui_action_arg(data: i64) -> i64 {
 extern "C" fn host_ui_action_is_right(data: i64) -> bool {
     let data = unsafe { ts_str(data) };
     ui_action_is_right_str(&data)
+}
+
+extern "C" fn host_ui_action_is_shift(data: i64) -> bool {
+    let data = unsafe { ts_str(data) };
+    ui_action_is_shift_str(&data)
 }
 
 extern "C" fn host_inventory_selected(player: i64) -> i32 {
@@ -4747,6 +4813,17 @@ mod ts_mod_compile_tests {
             Err(es) => panic!("demo_option.ts failed: {:#?}", es),
         }
     }
+
+    #[test]
+    fn player_inventory_compiles() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.parent().unwrap();
+        let p = root.join("mods").join("ts").join("player_inventory.ts");
+        match compile_mod(&p, None) {
+            Ok(_) => {}
+            Err(es) => panic!("player_inventory.ts failed: {:#?}", es),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5226,7 +5303,10 @@ mod ui_value_parse_tests {
 
 #[cfg(test)]
 mod ui_action_parse_tests {
-    use super::{parse_ui_action_arg, ui_action_is_right_str};
+    use super::{
+        block_catalog_from_registry, parse_ui_action_arg, ui_action_is_right_str,
+        ui_action_is_shift_str,
+    };
 
     #[test]
     fn parses_real_inventory_click_payloads() {
@@ -5261,6 +5341,41 @@ mod ui_action_parse_tests {
             "exsolis:stone"
         );
         assert!(!ui_action_is_right_str("shift left exsolis:stone"));
+        assert!(ui_action_is_shift_str("shift left exsolis:stone"));
+        assert!(!ui_action_is_shift_str("left exsolis:stone"));
+    }
+
+    #[test]
+    fn creative_catalog_deduplicates_names_without_filtering_unique_items() {
+        let blocks = exsolis_common::BlockRegistry::default_registry();
+        let catalog = block_catalog_from_registry(
+            &blocks,
+            vec![
+                "exsolis:stone".to_owned(),
+                "exsolis:stone".to_owned(),
+                "exsolis:dirt".to_owned(),
+                "minecraft:compass".to_owned(),
+                "minecraft:compass_00".to_owned(),
+                "minecraft:recovery_compass".to_owned(),
+                "minecraft:recovery_compass_31".to_owned(),
+                "minecraft:iron_boots".to_owned(),
+                "minecraft:diamond_boots".to_owned(),
+            ],
+        );
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "exsolis:stone",
+                "exsolis:dirt",
+                "minecraft:compass",
+                "minecraft:recovery_compass",
+                "minecraft:iron_boots",
+                "minecraft:diamond_boots",
+            ]
+        );
     }
 
     #[test]

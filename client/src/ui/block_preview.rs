@@ -136,7 +136,10 @@ pub fn decode_block(
         let tex = load_preview_texture(&mut tex_cache, &quad.texture, pack_dir, embedded);
         let Some((tw, th, _)) = tex else {
             if !missing_logged {
-                debug!("block preview `{name}`: missing texture, skipping quads");
+                bevy_log::warn!(
+                    "block preview `{name}`: cannot load texture `{}`; skipping quads",
+                    quad.texture
+                );
                 missing_logged = true;
             }
             continue;
@@ -155,7 +158,10 @@ pub fn decode_block(
         let tex = load_preview_texture(&mut tex_cache, &tri.texture, pack_dir, embedded);
         if tex.is_none() {
             if !missing_logged {
-                debug!("block preview `{name}`: missing texture, skipping tris");
+                bevy_log::warn!(
+                    "block preview `{name}`: cannot load texture `{}`; skipping tris",
+                    tri.texture
+                );
                 missing_logged = true;
             }
             continue;
@@ -178,11 +184,11 @@ pub fn decode_block(
     let pad = 3.0f32;
     let scale = ((PREVIEW_SIZE as f32 - 2.0 * pad) / span_x)
         .min((PREVIEW_SIZE as f32 - 2.0 * pad) / span_y);
+    let origin = centered_preview_origin(min, [span_x, span_y], scale);
     let map = |sx: f32, sy: f32| -> (f32, f32) {
-        // Iso `sy` grows upwards with the cube top; screen y grows
-        // downwards, so map min->top directly (no flip: flipping here is
-        // what turned every icon upside down).
-        (pad + (sx - min[0]) * scale, pad + (sy - min[1]) * scale)
+        // Keep the projected vertical direction (no flip: flipping here is
+        // what turned every icon upside down) while centering the bounds.
+        (origin[0] + sx * scale, origin[1] + sy * scale)
     };
 
     // Painter order: far quads first, near quads overdraw them. The z-buffer
@@ -265,6 +271,13 @@ pub fn decode_block(
         height: PREVIEW_SIZE,
         rgba,
     })
+}
+
+fn centered_preview_origin(min: [f32; 2], span: [f32; 2], scale: f32) -> [f32; 2] {
+    [
+        (PREVIEW_SIZE as f32 - span[0] * scale) * 0.5 - min[0] * scale,
+        (PREVIEW_SIZE as f32 - span[1] * scale) * 0.5 - min[1] * scale,
+    ]
 }
 
 fn is_visible(quad: &BakedQuad) -> bool {
@@ -420,6 +433,15 @@ fn draw_tri(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centers_narrow_preview_bounds() {
+        let min = [5.0, 2.0];
+        let span = [12.0, 42.0];
+        let origin = centered_preview_origin(min, span, 1.0);
+        assert_eq!(origin[0] + min[0], 18.0);
+        assert_eq!(origin[1] + min[1], 3.0);
+    }
 
     #[test]
     fn rasterizes_stone_preview() {

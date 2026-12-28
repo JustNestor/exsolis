@@ -773,9 +773,6 @@ pub(crate) fn spawn_widget(
                         if node.width == Val::Auto && node.height == Val::Auto {
                             node.width = Val::Px(w);
                             node.height = Val::Px(h);
-                        } else {
-                            // Don't let `align: stretch` fight the aspect ratio.
-                            node.align_self = AlignSelf::FlexStart;
                         }
                         Some(src)
                     }

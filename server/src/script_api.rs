@@ -59,6 +59,11 @@ pub(crate) enum ScriptRequest {
     StashHeld {
         player_id: PlayerId,
     },
+    /// Set or clear the cursor-held stack using a validated registry name.
+    SetHeld {
+        player_id: PlayerId,
+        item: Option<(String, u8)>,
+    },
     /// Select a hotbar slot (0-based). Generic inventory primitive.
     SelectHotbar {
         player_id: PlayerId,
@@ -447,6 +452,46 @@ pub(crate) fn apply_script_requests(
                 if dropped > 0 {
                     warn!("scripting: stash_held: {dropped} items did not fit, dropped");
                 }
+                let inv = inventory.clone();
+                crate::inventory_sync::send_inventory_sync(
+                    player_id,
+                    &inv,
+                    blocks,
+                    &mut outgoing,
+                    &mut *hotbar_log,
+                    inv_changed,
+                );
+            }
+            ScriptRequest::SetHeld { player_id, item } => {
+                let Some(&entity) = player_map.playerid_to_entity.get(&player_id) else {
+                    continue;
+                };
+                let Ok(mut inventory) = inventories.get_mut(entity) else {
+                    continue;
+                };
+                let held = match item {
+                    Some((name, amount)) => {
+                        let Some(block) = blocks.id(&name) else {
+                            warn!("scripting: inventory_set_held: unknown item {name:?}");
+                            continue;
+                        };
+                        if blocks.is_air(block)
+                            || blocks
+                                .0
+                                .def(block)
+                                .is_some_and(|definition| definition.hidden)
+                        {
+                            warn!("scripting: inventory_set_held: refused {name:?}");
+                            continue;
+                        }
+                        Some(exsolis_common::inventory::Slot {
+                            item: block,
+                            amount,
+                        })
+                    }
+                    None => None,
+                };
+                inventory.set_held(held);
                 let inv = inventory.clone();
                 crate::inventory_sync::send_inventory_sync(
                     player_id,
