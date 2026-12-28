@@ -2846,10 +2846,11 @@ impl TsRuntime {
                         });
                     }
                 }
-
-                // Phase-2 systems: `export default { update: sysFn }`.
-                invoke_update_systems(m, rows);
             }
+
+            // Phase-2 systems: global deterministic order across mods
+            // (priority, mod_id, declaration_order) per ADR-0003.
+            invoke_update_systems_global(&self.mods, rows);
             let _ = positions;
             let _ = world;
         });
@@ -2977,17 +2978,90 @@ fn priority_rank(p: tesjit::hir::Priority) -> u8 {
     }
 }
 
-fn intercept_priority_for_system(m: &TsMod, system_name: &str) -> tesjit::hir::Priority {
+/// Explicit intercept priority for `(system, message type)`.
+/// ADR-0003: explicit intercept config is per message type (`message` required).
+fn explicit_intercept_priority(
+    m: &TsMod,
+    system_name: &str,
+    message_name: &str,
+) -> Option<tesjit::hir::Priority> {
     m.compiled
         .intercepts()
         .iter()
-        .filter(|ic| ic.system_name == system_name)
+        .filter(|ic| ic.system_name == system_name && ic.message == message_name)
         .min_by_key(|ic| priority_rank(ic.priority))
         .map(|ic| ic.priority)
+}
+
+/// Effective priority for a system reading `message_name`.
+/// ADR-0003: if a TS system reads an interceptable message type with no explicit
+/// intercept config for that type, it is auto-registered as Priority.Normal for
+/// that type. Explicit entries override priority per message type.
+fn effective_message_priority(
+    m: &TsMod,
+    system_name: &str,
+    message_name: &str,
+) -> tesjit::hir::Priority {
+    explicit_intercept_priority(m, system_name, message_name)
         .unwrap_or(tesjit::hir::Priority::Normal)
 }
 
-fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
+fn system_read_message_names(m: &TsMod, system_name: &str) -> Vec<String> {
+    let Some(entry) = m.compiled.entry(system_name) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for fl in &entry.frame_loads {
+        if let tesjit::hir::FrameLoadKind::MessageReader { message, .. } = &fl.kind {
+            if !out.iter().any(|n| n == message) {
+                out.push(message.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Effective scheduling priority for a system.
+/// A system runs once per tick; it may read multiple message types. Its
+/// execution order uses the highest-precedence (minimum rank) effective priority
+/// across message types it actually reads. For each read message type, an
+/// explicit intercept entry for (system, message) overrides priority; otherwise
+/// the type is auto-registered as Priority.Normal (ADR-0003).
+fn system_effective_priority(m: &TsMod, system_name: &str) -> tesjit::hir::Priority {
+    let mut best: Option<tesjit::hir::Priority> = None;
+    let mut consider = |p: tesjit::hir::Priority| {
+        if best.is_none_or(|b| priority_rank(p) < priority_rank(b)) {
+            best = Some(p);
+        }
+    };
+
+    let read = system_read_message_names(m, system_name);
+    if read.is_empty() {
+        // No message reads: keep any explicit intercept entries deterministic.
+        for ic in m
+            .compiled
+            .intercepts()
+            .iter()
+            .filter(|ic| ic.system_name == system_name)
+        {
+            consider(ic.priority);
+        }
+    } else {
+        // Per message type: explicit entry overrides; missing entry => Normal.
+        for msg in read {
+            consider(effective_message_priority(m, system_name, &msg));
+        }
+    }
+
+    best.unwrap_or(tesjit::hir::Priority::Normal)
+}
+
+struct PreparedModFrame {
+    engine_inboxes: HashMap<String, Vec<Vec<u8>>>,
+    engine_names: Vec<(String, usize)>,
+}
+
+fn prepare_mod_frame(m: &TsMod) -> PreparedModFrame {
     // Message delivery boundary: start a fresh inbox frame and load messages
     // delivered from previous tick (no same-pass loop).
     m.compiled.runtime().clear_all_msg_inboxes();
@@ -3006,13 +3080,16 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
             m.compiled.runtime().push_msg_inbox_record(name, p.clone());
         }
     }
-    // Ensure outboxes exist for declared/written message types by pre-registering from frame loads.
+    // Ensure outboxes/inboxes exist for declared/written/read message types.
     for sys in m.compiled.systems() {
         let name = if !sys.fn_name.is_empty() { sys.fn_name.as_str() } else { continue; };
         if let Some(entry) = m.compiled.entry(name) {
             for fl in &entry.frame_loads {
                 if let tesjit::hir::FrameLoadKind::MessageWriter { message, layout } = &fl.kind {
-                    let (size, align) = layout.as_ref().map(|l| (l.size as usize, l.align as usize)).unwrap_or((8,8));
+                    let (size, align) = layout
+                        .as_ref()
+                        .map(|l| (l.size as usize, l.align as usize))
+                        .unwrap_or((8, 8));
                     m.compiled.runtime().register_msg_outbox(message, size, align);
                 } else if let tesjit::hir::FrameLoadKind::MessageReader { message, .. } = &fl.kind {
                     // ensure inbox exists
@@ -3021,130 +3098,17 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
             }
         }
     }
-
-    let mut systems: Vec<(usize, &tesjit::hir::SystemExport)> =
-        m.compiled.systems().iter().enumerate().collect();
-    systems.sort_by_key(|(decl_idx, sys)| {
-        let name = if !sys.fn_name.is_empty() {
-            sys.fn_name.as_str()
-        } else {
-            ""
-        };
-        (
-            priority_rank(intercept_priority_for_system(m, name)),
-            *decl_idx,
-        )
-    });
-
-    for (_decl_idx, sys) in systems {
-        if sys.stage != "update" {
-            continue;
-        }
-        let name = if !sys.fn_name.is_empty() {
-            sys.fn_name.as_str()
-        } else {
-            continue;
-        };
-        let Some(entry) = m.compiled.entry(name) else {
-            warn!("[ts mod] {} system `{}` not found in exports", m.name, name);
-            continue;
-        };
-        if entry.ret != Ty::Void {
-            warn!("[ts mod] {} system `{}` must return void", m.name, name);
-            continue;
-        }
-        if entry.frame_loads.len() != entry.params.len() {
-            // Ordinary params can't be packed by the frame ABI; such systems
-            // run through the linked QuerySystem path instead.
-            warn!(
-                "[ts mod] {} system `{}` has ordinary parameters; skipping frame invocation",
-                m.name, name
-            );
-            continue;
-        }
-
-        let mut slots: Vec<i64> = Vec::new();
-        let mut live_bufs: Vec<Vec<u8>> = Vec::new();
-        let mut col_storage: Vec<Vec<u8>> = Vec::new();
-
-        if entry.frame_loads.is_empty() {
-            if entry.params.is_empty() {
-                m.compiled.runtime().set_current_system(name);
-                run_guarded(m, name, |compiled| unsafe { compiled.call_void(name, &[]) });
-                m.compiled.runtime().set_current_system("");
-            }
-            continue;
-        }
-
-        for fl in &entry.frame_loads {
-            match &fl.kind {
-                tesjit::hir::FrameLoadKind::Query { shape } => {
-                    let (desc_buf, count, cols) =
-                        with_pull(|ctx| pack_query_generic(rows, shape, &ctx.packers))
-                            .unwrap_or_else(|| {
-                                pack_query_generic(
-                                    rows,
-                                    shape,
-                                    &QueryPackRegistry::engine_defaults(),
-                                )
-                            });
-                    let ptr = desc_buf.as_ptr() as u64;
-                    live_bufs.push(desc_buf);
-                    col_storage.extend(cols);
-                    // One machine word: a pointer to QueryInput { chunks_addr,
-                    // chunk_count } the JIT's query_for loop reads.
-                    let mut input = Vec::with_capacity(16);
-                    input.extend_from_slice(&ptr.to_le_bytes());
-                    input.extend_from_slice(&(count as u64).to_le_bytes());
-                    live_bufs.push(input);
-                    slots.push(live_bufs.last().unwrap().as_ptr() as i64);
-                }
-                tesjit::hir::FrameLoadKind::Resource { type_name, mutable } => {
-                    let mut ptr = resource_ptr(type_name, *mutable);
-                    if ptr.is_null() {
-                        // Fall back to allowlisted engine names.
-                        ptr = ["ChunkWorld", "PlayerMap", "ServerBlocks", "ServerTypes"]
-                            .iter()
-                            .find_map(|n| {
-                                let p = resource_ptr(n, *mutable);
-                                if p.is_null() { None } else { Some(p) }
-                            })
-                            .unwrap_or(std::ptr::null_mut());
-                    }
-                    slots.push(ptr as i64);
-                }
-                tesjit::hir::FrameLoadKind::Commands => {
-                    slots.push(COMMANDS_HANDLE);
-                }
-                tesjit::hir::FrameLoadKind::MessageReader { message, .. } => {
-                    let ptr = m.compiled.runtime().msg_inbox_ptr(message) as i64;
-                    slots.push(ptr);
-                }
-                tesjit::hir::FrameLoadKind::MessageWriter { message, layout } => {
-                    let (size, align) = layout
-                        .as_ref()
-                        .map(|l| (l.size as usize, l.align as usize))
-                        .unwrap_or((8, 8));
-                    let ptr = m.compiled.runtime().register_msg_outbox(message, size, align) as i64;
-                    slots.push(ptr);
-                }
-            }
-        }
-
-        slots.truncate(entry.machine_arity);
-        while slots.len() < entry.machine_arity {
-            slots.push(0);
-        }
-
-        m.compiled.runtime().set_current_system(name);
-        run_guarded(m, name, |compiled| unsafe {
-            compiled.call_void(name, &slots)
-        });
-        m.compiled.runtime().set_current_system("");
-        drop(live_bufs);
-        drop(col_storage);
+    PreparedModFrame {
+        engine_inboxes,
+        engine_names,
     }
+}
 
+fn finalize_mod_frame(m: &TsMod, prep: PreparedModFrame) {
+    let PreparedModFrame {
+        engine_inboxes,
+        engine_names,
+    } = prep;
     // Snapshot engine-owned inbox results before we clear/collect outboxes.
     if !engine_names.is_empty() {
         let mut results = m.frame_engine_results.lock().unwrap();
@@ -3155,14 +3119,19 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
             for i in 0..*count {
                 let status = statuses.get(i).copied().unwrap_or(0);
                 let payload = if let Some(ptr) = m.compiled.runtime().msg_ctx_payload_ptr(name, i) {
-                    let len = original_payloads.and_then(|v| v.get(i)).map(|p| p.len()).unwrap_or(0);
+                    let len = original_payloads
+                        .and_then(|v| v.get(i))
+                        .map(|p| p.len())
+                        .unwrap_or(0);
                     if len == 0 {
                         Vec::new()
                     } else {
                         unsafe { std::slice::from_raw_parts(ptr as *const u8, len) }.to_vec()
                     }
                 } else {
-                    original_payloads.and_then(|v| v.get(i).cloned()).unwrap_or_default()
+                    original_payloads
+                        .and_then(|v| v.get(i).cloned())
+                        .unwrap_or_default()
                 };
                 out.push(EngineMsgResult { status, payload });
             }
@@ -3184,6 +3153,159 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
                 }
             }
         }
+    }
+}
+
+fn invoke_update_system(m: &TsMod, sys: &tesjit::hir::SystemExport, rows: &[PlayerRow]) {
+    if sys.stage != "update" {
+        return;
+    }
+    let name = if !sys.fn_name.is_empty() {
+        sys.fn_name.as_str()
+    } else {
+        return;
+    };
+    let Some(entry) = m.compiled.entry(name) else {
+        warn!("[ts mod] {} system `{}` not found in exports", m.name, name);
+        return;
+    };
+    if entry.ret != Ty::Void {
+        warn!("[ts mod] {} system `{}` must return void", m.name, name);
+        return;
+    }
+    if entry.frame_loads.len() != entry.params.len() {
+        // Ordinary params can't be packed by the frame ABI; such systems
+        // run through the linked QuerySystem path instead.
+        warn!(
+            "[ts mod] {} system `{}` has ordinary parameters; skipping frame invocation",
+            m.name, name
+        );
+        return;
+    }
+
+    let mut slots: Vec<i64> = Vec::new();
+    let mut live_bufs: Vec<Vec<u8>> = Vec::new();
+    let mut col_storage: Vec<Vec<u8>> = Vec::new();
+
+    if entry.frame_loads.is_empty() {
+        if entry.params.is_empty() {
+            m.compiled.runtime().set_current_system(name);
+            run_guarded(m, name, |compiled| unsafe { compiled.call_void(name, &[]) });
+            m.compiled.runtime().set_current_system("");
+        }
+        return;
+    }
+
+    for fl in &entry.frame_loads {
+        match &fl.kind {
+            tesjit::hir::FrameLoadKind::Query { shape } => {
+                let (desc_buf, count, cols) =
+                    with_pull(|ctx| pack_query_generic(rows, shape, &ctx.packers))
+                        .unwrap_or_else(|| {
+                            pack_query_generic(rows, shape, &QueryPackRegistry::engine_defaults())
+                        });
+                let ptr = desc_buf.as_ptr() as u64;
+                live_bufs.push(desc_buf);
+                col_storage.extend(cols);
+                // One machine word: a pointer to QueryInput { chunks_addr,
+                // chunk_count } the JIT's query_for loop reads.
+                let mut input = Vec::with_capacity(16);
+                input.extend_from_slice(&ptr.to_le_bytes());
+                input.extend_from_slice(&(count as u64).to_le_bytes());
+                live_bufs.push(input);
+                slots.push(live_bufs.last().unwrap().as_ptr() as i64);
+            }
+            tesjit::hir::FrameLoadKind::Resource { type_name, mutable } => {
+                let mut ptr = resource_ptr(type_name, *mutable);
+                if ptr.is_null() {
+                    // Fall back to allowlisted engine names.
+                    ptr = ["ChunkWorld", "PlayerMap", "ServerBlocks", "ServerTypes"]
+                        .iter()
+                        .find_map(|n| {
+                            let p = resource_ptr(n, *mutable);
+                            if p.is_null() { None } else { Some(p) }
+                        })
+                        .unwrap_or(std::ptr::null_mut());
+                }
+                slots.push(ptr as i64);
+            }
+            tesjit::hir::FrameLoadKind::Commands => {
+                slots.push(COMMANDS_HANDLE);
+            }
+            tesjit::hir::FrameLoadKind::MessageReader { message, .. } => {
+                let ptr = m.compiled.runtime().msg_inbox_ptr(message) as i64;
+                slots.push(ptr);
+            }
+            tesjit::hir::FrameLoadKind::MessageWriter { message, layout } => {
+                let (size, align) = layout
+                    .as_ref()
+                    .map(|l| (l.size as usize, l.align as usize))
+                    .unwrap_or((8, 8));
+                let ptr = m
+                    .compiled
+                    .runtime()
+                    .register_msg_outbox(message, size, align) as i64;
+                slots.push(ptr);
+            }
+        }
+    }
+
+    slots.truncate(entry.machine_arity);
+    while slots.len() < entry.machine_arity {
+        slots.push(0);
+    }
+
+    m.compiled.runtime().set_current_system(name);
+    run_guarded(m, name, |compiled| unsafe { compiled.call_void(name, &slots) });
+    m.compiled.runtime().set_current_system("");
+    drop(live_bufs);
+    drop(col_storage);
+}
+
+/// Invoke update-stage systems across all mods in deterministic global order.
+/// ADR-0003: `(priority, mod_id, declaration_order)`. `mod_id` is the mod name
+/// (source path display) which is stable for a loaded mod set.
+fn invoke_update_systems_global(mods: &[TsMod], rows: &[PlayerRow]) {
+    let mut prepared: Vec<PreparedModFrame> = Vec::with_capacity(mods.len());
+    for m in mods {
+        prepared.push(prepare_mod_frame(m));
+    }
+
+    let mut systems: Vec<(usize, usize, tesjit::hir::Priority)> = Vec::new();
+    for (mod_idx, m) in mods.iter().enumerate() {
+        for (decl_idx, sys) in m.compiled.systems().iter().enumerate() {
+            if sys.stage != "update" {
+                continue;
+            }
+            let name = if !sys.fn_name.is_empty() {
+                sys.fn_name.as_str()
+            } else {
+                continue;
+            };
+            let prio = system_effective_priority(m, name);
+            systems.push((mod_idx, decl_idx, prio));
+        }
+    }
+
+    systems.sort_by(|a, b| {
+        let (ma, da, pa) = *a;
+        let (mb, db, pb) = *b;
+        priority_rank(pa)
+            .cmp(&priority_rank(pb))
+            .then_with(|| mods[ma].name.cmp(&mods[mb].name))
+            .then_with(|| da.cmp(&db))
+    });
+
+    for (mod_idx, decl_idx, _prio) in systems {
+        let m = &mods[mod_idx];
+        let Some(sys) = m.compiled.systems().get(decl_idx) else {
+            continue;
+        };
+        invoke_update_system(m, sys, rows);
+    }
+
+    for (m, prep) in mods.iter().zip(prepared.into_iter()) {
+        finalize_mod_frame(m, prep);
     }
 }
 
@@ -5492,6 +5614,253 @@ mod tests {
         assert_eq!(rec.payload().pos.x, 11);
         assert_eq!(rec.payload().pos.y, 2);
         assert_eq!(rec.payload().pos.z, 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_message_intercept_default_normal_without_explicit_entry() {
+        // No explicit intercept entry for a read MessageReader<T> => auto Normal (ADR-0003).
+        // sys_late is explicitly Late; sys_no_entry has no intercept entry.
+        // Declaration order is [sys_late, sys_no_entry] so only priority changes outcome.
+        let dir = mods_dir(&[(
+            "default_normal.ts",
+            r#"
+            interface PlaceBlockRequested {
+              player_id: i64;
+              x: i32;
+              y: i32;
+              z: i32;
+              face: i32;
+              kind_id: i32;
+              _pad: i32;
+            }
+
+            export function sys_late(r: MessageReader<PlaceBlockRequested>): void {
+              for (const msg of r) {
+                const d = msg.mutate();
+                d.x = d.x * 10 as i32;
+              }
+            }
+
+            export function sys_no_entry(r: MessageReader<PlaceBlockRequested>): void {
+              for (const msg of r) {
+                const d = msg.mutate();
+                d.x = d.x + 1 as i32;
+              }
+            }
+
+            export default {
+              messages: [PlaceBlockRequested],
+              update: [sys_late, sys_no_entry],
+              intercept: [
+                { system: sys_late, message: "PlaceBlockRequested", priority: Priority.Late }
+              ]
+            }
+            "#,
+        )]);
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        assert_eq!(runtime.mods.len(), 1);
+
+        let mut world = World::new();
+        world.insert_resource(crate::message_intercept::InterceptInbox::<
+            crate::interaction::PlaceBlockRequested,
+        >::default());
+        {
+            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
+                crate::interaction::PlaceBlockRequested,
+            >>();
+            inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::PlaceBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    kind: "exsolis:stone".to_string(),
+                    face: exsolis_common::Face::Top,
+                },
+            ));
+        }
+        world.insert_resource(runtime);
+        ts_tick_system(&mut world);
+
+        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+            crate::interaction::PlaceBlockRequested,
+        >>();
+        let rec = &inbox.records[0];
+        // no-entry treated as Normal => runs before Late: (1+1)=2 then 2*10=20.
+        assert_eq!(rec.payload().pos.x, 20);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_message_intercept_explicit_priority_per_message_type() {
+        // Per-message-type override: an explicit intercept entry for one message type
+        // must not change priority for a different message type the system reads.
+        // `break_reader` reads only BreakBlockRequested with NO entry for BreakBlockRequested
+        // (=> Normal). It has an explicit Early entry for PlaceBlockRequested, but that
+        // is a different message type and must be ignored for scheduling.
+        // `break_normal` reads BreakBlockRequested with no entries (=> Normal).
+        // Decl order [break_normal, break_reader] + both Normal => normal runs first.
+        let dir = mods_dir(&[(
+            "per_type.ts",
+            r#"
+            interface PlaceBlockRequested {
+              player_id: i64;
+              x: i32;
+              y: i32;
+              z: i32;
+              face: i32;
+              kind_id: i32;
+              _pad: i32;
+            }
+            interface BreakBlockRequested {
+              player_id: i64;
+              x: i32;
+              y: i32;
+              z: i32;
+              face: i32;
+              _pad0: i32;
+              _pad1: i32;
+              _pad2: i32;
+            }
+
+            export function break_normal(r: MessageReader<BreakBlockRequested>): void {
+              for (const msg of r) { const d = msg.mutate(); d.x = d.x * 10 as i32; }
+            }
+
+            export function break_reader(r: MessageReader<BreakBlockRequested>): void {
+              for (const msg of r) { const d = msg.mutate(); d.x = d.x + 1 as i32; }
+            }
+
+            export default {
+              messages: [PlaceBlockRequested, BreakBlockRequested],
+              update: [break_normal, break_reader],
+              intercept: [
+                { system: break_reader, message: "PlaceBlockRequested", priority: Priority.Early }
+              ]
+            }
+            "#,
+        )]);
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        assert_eq!(runtime.mods.len(), 1);
+
+        let mut world = World::new();
+        world.insert_resource(crate::message_intercept::InterceptInbox::<
+            crate::interaction::BreakBlockRequested,
+        >::default());
+        {
+            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
+                crate::interaction::BreakBlockRequested,
+            >>();
+            inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::BreakBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                },
+            ));
+        }
+        world.insert_resource(runtime);
+        ts_tick_system(&mut world);
+
+        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+            crate::interaction::BreakBlockRequested,
+        >>();
+        let rec = &inbox.records[0];
+        // Both Normal for BreakBlockRequested (unrelated PlaceBlock entry ignored):
+        // declaration order preserved => break_normal first (1*10=10), break_reader second (10+1=11).
+        // If the PlaceBlock Early entry leaked, break_reader would run first => 2 then 20.
+        assert_eq!(rec.payload().pos.x, 11);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_message_intercept_deterministic_across_two_mods() {
+        // Two mods: a_late.ts loads first alphabetically but has Late priority;
+        // z_early.ts loads second but has Early priority. Global ordering must be
+        // by (priority, mod_id, declaration_order), not mod load order.
+        // Both mods emit to the shared outbox; outbox order proves execution order.
+        let dir = mods_dir(&[
+            (
+                "a_late.ts",
+                r#"
+                interface PlaceBlockRequested {
+                  player_id: i64; x: i32; y: i32; z: i32; face: i32; kind_id: i32; _pad: i32;
+                }
+                declare function broadcast_action(id: string, payload_json: string): void;
+                export function late_sys(r: MessageReader<PlaceBlockRequested>): void {
+                  for (const _msg of r) { broadcast_action("trace", "\"late\""); }
+                }
+                export default {
+                  messages: [PlaceBlockRequested],
+                  update: [late_sys],
+                  intercept: [{ system: late_sys, message: "PlaceBlockRequested", priority: Priority.Late }]
+                }
+                "#,
+            ),
+            (
+                "z_early.ts",
+                r#"
+                interface PlaceBlockRequested {
+                  player_id: i64; x: i32; y: i32; z: i32; face: i32; kind_id: i32; _pad: i32;
+                }
+                declare function broadcast_action(id: string, payload_json: string): void;
+                export function early_sys(r: MessageReader<PlaceBlockRequested>): void {
+                  for (const _msg of r) { broadcast_action("trace", "\"early\""); }
+                }
+                export default {
+                  messages: [PlaceBlockRequested],
+                  update: [early_sys],
+                  intercept: [{ system: early_sys, message: "PlaceBlockRequested", priority: Priority.Early }]
+                }
+                "#,
+            ),
+        ]);
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        assert_eq!(runtime.mods.len(), 2);
+
+        let mut world = World::new();
+        world.insert_resource(crate::message_intercept::InterceptInbox::<
+            crate::interaction::PlaceBlockRequested,
+        >::default());
+        {
+            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
+                crate::interaction::PlaceBlockRequested,
+            >>();
+            inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::PlaceBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    kind: "exsolis:stone".to_string(),
+                    face: exsolis_common::Face::Top,
+                },
+            ));
+        }
+        world.insert_resource(runtime);
+        ts_tick_system(&mut world);
+
+        let out = {
+            let outbox = world.resource::<TsRuntime>().outbox();
+            let mut o = outbox.lock().unwrap();
+            std::mem::take(&mut *o)
+        };
+        let trace: Vec<String> = out
+            .into_iter()
+            .filter_map(|r| match r {
+                ScriptRequest::BroadcastAction { id, payload_json, .. } if id == "trace" => {
+                    Some(payload_json)
+                }
+                _ => None,
+            })
+            .collect();
+        // Early mod (z_early.ts) must run before Late mod (a_late.ts) despite load order.
+        assert_eq!(trace, vec!["\"early\"".to_owned(), "\"late\"".to_owned()]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
