@@ -267,6 +267,13 @@ pub enum Ty {
     World,
     /// `Commands` — signature-only append-only command buffer.
     Commands,
+    /// `MessageReader<T>` — signature-only read handle for intercepted/emitted messages.
+    MessageReader(Box<Ty>),
+    /// `MessageWriter<T>` — signature-only emit handle for messages.
+    MessageWriter(Box<Ty>),
+    /// Opaque runtime handle to one message context yielded by `MessageReader<T>`.
+    /// Carries the payload type for method lowering (`mutate/status/attach/get/has`).
+    MessageCtx(Box<Ty>),
     /// `string` — pointer to `[len: i64][utf8 bytes]` (see [`crate::runtime`]).
     Str,
     /// `T[]` — pointer to `[len: i64][cap: i64][packed T...]`.
@@ -301,7 +308,10 @@ impl Ty {
             | Ty::Added(_)
             | Ty::Changed(_)
             | Ty::World
-            | Ty::Commands => types::I64,
+            | Ty::Commands
+            | Ty::MessageReader(_)
+            | Ty::MessageWriter(_)
+            | Ty::MessageCtx(_) => types::I64,
             Ty::F32 => types::F32,
             Ty::F64 => types::F64,
             Ty::Bool => types::I8,
@@ -354,6 +364,9 @@ impl Ty {
             Ty::Changed(t) => format!("Changed<{t}>").into(),
             Ty::World => "World".into(),
             Ty::Commands => "Commands".into(),
+            Ty::MessageReader(t) => format!("MessageReader<{t}>").into(),
+            Ty::MessageWriter(t) => format!("MessageWriter<{t}>").into(),
+            Ty::MessageCtx(t) => format!("MessageCtx<{t}>").into(),
             Ty::Array(elem) => format!("{elem}[]").into(),
             Ty::Str => "string".into(),
             Ty::Ptr => "ptr".into(),
@@ -374,6 +387,9 @@ impl Ty {
                 | Ty::Changed(_)
                 | Ty::World
                 | Ty::Commands
+                | Ty::MessageReader(_)
+                | Ty::MessageWriter(_)
+                | Ty::MessageCtx(_)
                 | Ty::Component(_)
                 | Ty::Resource(_)
         )
@@ -391,6 +407,8 @@ impl Ty {
                 | Ty::Changed(_)
                 | Ty::World
                 | Ty::Commands
+                | Ty::MessageReader(_)
+                | Ty::MessageWriter(_)
                 | Ty::Component(_)
                 | Ty::Resource(_)
         )
@@ -416,6 +434,27 @@ impl Ty {
     pub fn query_filters(&self) -> Option<&[QueryFilter]> {
         match self {
             Ty::Query(_, filters) => Some(filters),
+            _ => None,
+        }
+    }
+
+    pub fn message_reader_elem(&self) -> Option<Ty> {
+        match self {
+            Ty::MessageReader(t) => Some((**t).clone()),
+            _ => None,
+        }
+    }
+
+    pub fn message_writer_elem(&self) -> Option<Ty> {
+        match self {
+            Ty::MessageWriter(t) => Some((**t).clone()),
+            _ => None,
+        }
+    }
+
+    pub fn message_ctx_elem(&self) -> Option<Ty> {
+        match self {
+            Ty::MessageCtx(t) => Some((**t).clone()),
             _ => None,
         }
     }
@@ -524,6 +563,9 @@ impl Ty {
             | Ty::Changed(_)
             | Ty::World
             | Ty::Commands
+            | Ty::MessageReader(_)
+            | Ty::MessageWriter(_)
+            | Ty::MessageCtx(_)
             | Ty::Str
             | Ty::Array(_)
             | Ty::Ptr => Some(8),
@@ -562,6 +604,9 @@ impl Ty {
             | Ty::Changed(_)
             | Ty::World
             | Ty::Commands
+            | Ty::MessageReader(_)
+            | Ty::MessageWriter(_)
+            | Ty::MessageCtx(_)
             | Ty::Void => None,
         }
     }

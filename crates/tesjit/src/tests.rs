@@ -1750,6 +1750,190 @@ fn export_default_manifest_supports_mixed_stage_and_manifest() {
 }
 
 #[test]
+fn message_reader_writer_lower_and_typecheck() {
+    let src = r#"
+        interface DamageMsg { target: i64; amount: f64; }
+
+        export function producer(writer: MessageWriter<DamageMsg>): void {
+            writer.write({ target: 1 as i64, amount: 2.0 as f64 });
+        }
+
+        export function consumer(reader: MessageReader<DamageMsg>): void {
+            for (const msg of reader) {
+                const data = msg.mutate();
+                data.amount = data.amount + 1.0;
+                msg.set_status(MessageStatus.Handled);
+                const st: i32 = msg.status();
+                if (st == MessageStatus.Pass) {
+                    msg.set_status(MessageStatus.Canceled);
+                }
+            }
+        }
+
+        export default {
+            messages: [DamageMsg],
+            intercept: [
+                { system: consumer, message: "DamageMsg", priority: Priority.Normal }
+            ]
+        }
+    "#;
+    let m = lower(src);
+    // manifest
+    assert_eq!(m.messages.len(), 1);
+    assert_eq!(m.messages[0].name, "DamageMsg");
+    assert_eq!(m.intercepts.len(), 1);
+    assert_eq!(m.intercepts[0].message, "DamageMsg");
+
+    // producer has MessageWriter frame load
+    let producer = m.functions.iter().find(|f| f.name == "producer").expect("producer");
+    assert_eq!(producer.frame_loads.len(), 1);
+    match &producer.frame_loads[0].kind {
+        super::hir::FrameLoadKind::MessageWriter { message, layout } => {
+            assert_eq!(message, "DamageMsg");
+            assert!(layout.is_some(), "custom message layout should be known");
+        }
+        other => panic!("expected MessageWriter frame load, got {other:?}"),
+    }
+
+    // consumer has MessageReader frame load and MessageFor stmt
+    let consumer = m.functions.iter().find(|f| f.name == "consumer").expect("consumer");
+    assert_eq!(consumer.frame_loads.len(), 1);
+    match &consumer.frame_loads[0].kind {
+        super::hir::FrameLoadKind::MessageReader { message, layout } => {
+            assert_eq!(message, "DamageMsg");
+            assert!(layout.is_some());
+        }
+        other => panic!("expected MessageReader frame load, got {other:?}"),
+    }
+    let has_msg_for = consumer.body.iter().any(|s| matches!(s, super::hir::Stmt::MessageFor { message, .. } if message == "DamageMsg"));
+    assert!(has_msg_for, "consumer should lower for-of over MessageReader to MessageFor");
+}
+
+#[test]
+fn message_runtime_custom_end_to_end() {
+    let src = r#"
+        interface M { v: i64; }
+        interface Tag { x: i64; }
+
+        export function writer(w: MessageWriter<M>): void {
+            w.write({ v: 7 as i64 });
+        }
+
+        export function reader(r: MessageReader<M>): void {
+            for (const msg of r) {
+                const d = msg.mutate();
+                d.v = d.v + 1 as i64;
+                msg.set_status(MessageStatus.Handled);
+                msg.set_status(MessageStatus.Pass); // monotonic: ignored
+                const t: Tag = { x: 42 as i64 };
+                msg.attach<Tag>(t);
+                if (msg.has<Tag>()) {
+                    const got = msg.get<Tag>();
+                    if (got.isSome()) {
+                        // Field access on unwrap() struct is constrained by compiler;
+                        // struct pointer/shape retrieval is covered by
+                        // message_get_struct_attachment_shape.
+                        d.v = d.v + 42 as i64;
+                    }
+                }
+            }
+        }
+
+        export default { messages: [M, Tag] }
+    "#;
+    let mut jit = JitBuilder::new("<msg-runtime>", std::sync::Arc::from(src))
+        .build()
+        .unwrap();
+    jit.compile(src).unwrap();
+    let compiled = jit.finish().unwrap();
+    compiled.runtime().reset_fuel(super::runtime::DEFAULT_FUEL);
+
+    // Prepare inbox with one message record and call reader.
+    let payload = 7i64.to_le_bytes().to_vec();
+    compiled.runtime().reset_msg_inbox("M");
+    compiled.runtime().push_msg_inbox_record("M", payload);
+    let inbox = compiled.runtime().msg_inbox_ptr("M") as i64;
+
+    unsafe { compiled.call_void("reader", &[inbox]); }
+
+    // Payload mutated in place: 7 + 1 + 42 = 50
+    let v = unsafe { *(compiled.runtime().msg_ctx_payload_ptr("M", 0).unwrap() as *const i64) };
+    assert_eq!(v, 50);
+    // Status monotonic: Handled (1) then Pass ignored => remains Handled.
+    let statuses = compiled.runtime().msg_inbox_statuses("M");
+    assert_eq!(statuses, vec![1]);
+
+    // Writer appends to outbox.
+    let writer_handle = compiled.runtime().register_msg_outbox("M", 8, 8) as i64;
+    unsafe { compiled.call_void("writer", &[writer_handle]); }
+    let out = compiled.runtime().take_msg_outbox("M");
+    assert_eq!(out.len(), 1);
+    let written = i64::from_le_bytes(out[0][0..8].try_into().unwrap());
+    assert_eq!(written, 7);
+}
+
+#[test]
+fn message_get_struct_attachment_shape() {
+    let rt = std::sync::Arc::new(super::runtime::TesjitRuntime::new());
+    rt.reset_fuel(super::runtime::DEFAULT_FUEL);
+    let _g = super::runtime::enter(&rt);
+    rt.reset_msg_inbox("M");
+    rt.push_msg_inbox_record("M", 0i64.to_le_bytes().to_vec());
+    let inbox = rt.msg_inbox_ptr("M");
+    let ctx = unsafe { *(*inbox).items } as *mut u8;
+    // Attach a struct-like payload { x: i64 = 42 }.
+    let tag_bytes = 42i64.to_le_bytes();
+    super::runtime::__tesjit_msg_attach(
+        ctx,
+        super::runtime::msg_type_key("Tag") as i64,
+        tag_bytes.as_ptr() as *mut u8,
+        8,
+        8,
+    );
+    let opt = super::runtime::__tesjit_msg_get(ctx, super::runtime::msg_type_key("Tag") as i64);
+    let tag = unsafe { *(opt as *const i64) };
+    assert_eq!(tag, 1, "get() should return Some for attached struct");
+    let val_ptr = unsafe { *((opt as *const i64).add(1)) } as *const u8;
+    let x = unsafe { *(val_ptr as *const i64) };
+    assert_eq!(x, 42, "struct field should be retrievable from attachment pointer");
+}
+
+#[test]
+fn message_status_is_monotonic_terminal() {
+    let src = r#"
+        interface M { v: i64; }
+        export function cancel(r: MessageReader<M>): void {
+            for (const msg of r) {
+                msg.set_status(MessageStatus.Canceled);
+                msg.set_status(MessageStatus.Handled); // ignored: terminal
+            }
+        }
+        export function invalid(r: MessageReader<M>): void {
+            for (const msg of r) {
+                msg.set_status(MessageStatus.Pass); // no-op on Pass
+            }
+        }
+        export default { messages: [M] }
+    "#;
+    let mut jit = JitBuilder::new("<msg-status>", std::sync::Arc::from(src)).build().unwrap();
+    jit.compile(src).unwrap();
+    let compiled = jit.finish().unwrap();
+    compiled.runtime().reset_fuel(super::runtime::DEFAULT_FUEL);
+
+    compiled.runtime().reset_msg_inbox("M");
+    compiled.runtime().push_msg_inbox_record("M", 0i64.to_le_bytes().to_vec());
+    let inbox = compiled.runtime().msg_inbox_ptr("M") as i64;
+    unsafe { compiled.call_void("cancel", &[inbox]); }
+    assert_eq!(compiled.runtime().msg_inbox_statuses("M"), vec![2]);
+
+    compiled.runtime().reset_msg_inbox("M");
+    compiled.runtime().push_msg_inbox_record("M", 0i64.to_le_bytes().to_vec());
+    let inbox = compiled.runtime().msg_inbox_ptr("M") as i64;
+    unsafe { compiled.call_void("invalid", &[inbox]); }
+    assert_eq!(compiled.runtime().msg_inbox_statuses("M"), vec![0]);
+}
+
+#[test]
 fn export_default_manifest_rejects_invalid_shapes() {
     // messages must be array of identifiers
     let diags = errors(r#"

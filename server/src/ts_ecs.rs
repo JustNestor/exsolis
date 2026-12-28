@@ -206,6 +206,7 @@ fn collect_layouts(ty: &Ty, out: &mut Vec<String>) {
             }
         }
         Ty::Mut(inner) | Ty::Res(inner) => collect_layouts(inner, out),
+        Ty::MessageReader(inner) | Ty::MessageWriter(inner) | Ty::MessageCtx(inner) => collect_layouts(inner, out),
         Ty::Tuple(elements) => {
             for element in elements {
                 collect_layouts(element, out);

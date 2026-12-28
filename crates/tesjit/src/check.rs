@@ -814,6 +814,22 @@ impl<'a> Lowerer<'a> {
                         kind: FrameLoadKind::Commands,
                     });
                 }
+                Ty::MessageReader(inner) => {
+                    local.indirect = true;
+                    let (message, layout) = message_type_info(inner);
+                    frame_loads.push(FrameLoad {
+                        local: i,
+                        kind: FrameLoadKind::MessageReader { message, layout },
+                    });
+                }
+                Ty::MessageWriter(inner) => {
+                    local.indirect = true;
+                    let (message, layout) = message_type_info(inner);
+                    frame_loads.push(FrameLoad {
+                        local: i,
+                        kind: FrameLoadKind::MessageWriter { message, layout },
+                    });
+                }
                 Ty::Component(_) | Ty::Resource(_) => {
                     // These are type-level markers, not values — reject as params.
                     self.at(
@@ -1039,6 +1055,39 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                     }
                 };
                 let iterable = self.expr(&f.right, None);
+                if let Some(msg_ty) = iterable.ty.message_reader_elem() {
+                    let reader_slot = match iterable.kind {
+                        ExprKind::Local(slot) => slot,
+                        _ => {
+                            self.at(f.right.span(), "message iteration requires a MessageReader parameter");
+                            return None;
+                        }
+                    };
+                    let bpat = match &binding_decl.id {
+                        BindingPattern::BindingIdentifier(id) => id,
+                        _ => {
+                            self.at(f.span, "message iteration requires a single binding name");
+                            return None;
+                        }
+                    };
+                    let ctx_ty = Ty::MessageCtx(Box::new(msg_ty.clone()));
+                    let binding_slot = match self.declare(&bpat.name, ctx_ty, bpat.span) {
+                        Some(s) => s,
+                        None => return None,
+                    };
+                    let (message, payload_layout) = message_type_info(&msg_ty);
+                    self.loop_depth += 1;
+                    let body = self.stmt_block(&f.body);
+                    self.loop_depth -= 1;
+                    return Some(Stmt::MessageFor {
+                        reader: reader_slot,
+                        binding: binding_slot,
+                        message,
+                        payload_layout,
+                        body,
+                        span: f.span,
+                    });
+                }
                 if let Some(row_ty) = iterable.ty.query_row() {
                     let query_slot = match iterable.kind {
                         ExprKind::Local(slot) => slot,
@@ -1332,9 +1381,20 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                 self.at(decl.span, "variable cannot be void");
                 continue;
             }
-            let Some(local) = self.declare(&id.name, ty, id.span) else {
+            let Some(local) = self.declare(&id.name, ty.clone(), id.span) else {
                 continue;
             };
+            // Message mutate returns a mutable payload pointer; treat like Mut<T> param local.
+            if matches!(ty, Ty::Mut(_)) {
+                if let Some(l) = self.locals.get_mut(local) {
+                    l.indirect = true;
+                    l.mutable = true;
+                }
+            }
+            // MessageCtx handle is an opaque pointer local.
+            if matches!(ty, Ty::MessageCtx(_)) {
+                // keep as normal value (i64 handle), not indirect struct
+            }
             out.push(Stmt::Let {
                 local,
                 init,
@@ -1641,6 +1701,38 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                 Expr::new(ExprKind::ArrayLit { elems, elem_ty }, array_ty, span)
             }
             Expression::StaticMemberExpression(m) => {
+                if let Expression::Identifier(obj) = &m.object {
+                    if obj.name == "MessageStatus" {
+                        let v = match m.property.name.as_str() {
+                            "Pass" => 0i64,
+                            "Handled" => 1i64,
+                            "Canceled" => 2i64,
+                            _ => {
+                                return self.poison(
+                                    m.span,
+                                    "MessageStatus must be Pass, Handled, or Canceled",
+                                );
+                            }
+                        };
+                        return Expr::new(ExprKind::Int(v), Ty::I32, m.span);
+                    }
+                    if obj.name == "Priority" {
+                        let v = match m.property.name.as_str() {
+                            "First" => 0i64,
+                            "Early" => 1i64,
+                            "Normal" => 2i64,
+                            "Late" => 3i64,
+                            "Last" => 4i64,
+                            _ => {
+                                return self.poison(
+                                    m.span,
+                                    "Priority must be First, Early, Normal, Late, or Last",
+                                );
+                            }
+                        };
+                        return Expr::new(ExprKind::Int(v), Ty::I32, m.span);
+                    }
+                }
                 let target = self.expr(&m.object, None);
                 if target.ty.struct_layout().is_some() {
                     match self.field_place(&target, m.property.name.as_str()) {
@@ -2088,6 +2180,139 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                         );
                     }
                 }
+                // MessageWriter / MessageCtx methods.
+                if let Expression::StaticMemberExpression(member) = &c.callee {
+                    let recv = self.expr(&member.object, None);
+                    let mname = member.property.name.as_str();
+                    match &recv.ty {
+                        Ty::MessageWriter(inner) => {
+                            if mname == "write" {
+                                if c.arguments.len() != 1 {
+                                    return self.poison(c.span, "writer.write(payload) takes exactly one argument");
+                                }
+                                let Some(arg) = c.arguments.first().and_then(|a| a.as_expression()) else {
+                                    return self.poison(c.span, "spread write arguments are unsupported");
+                                };
+                                let payload = self.expr(arg, Some((**inner).clone()));
+                                if payload.ty != **inner {
+                                    // Allow same struct layout/name match for ergonomics.
+                                    if payload.ty.name() != inner.name() {
+                                        self.at(arg.span(), format!("writer.write expects {}, found {}", inner.name(), payload.ty.name()));
+                                    }
+                                }
+                                let message = inner.struct_layout().map(|l| l.name.clone()).unwrap_or_else(|| inner.name().into_owned());
+                                let (payload_size, payload_align) = inner.struct_layout().map(|l| (l.size, l.align)).unwrap_or((8, 8));
+                                return Expr::new(
+                                    ExprKind::MessageWrite { writer: Box::new(recv), payload: Box::new(payload), message, payload_size, payload_align },
+                                    Ty::Void,
+                                    c.span,
+                                );
+                            }
+                            return self.poison(c.span, format!("unknown MessageWriter method `{mname}`"));
+                        }
+                        Ty::MessageCtx(inner) => {
+                            match mname {
+                                "mutate" => {
+                                    if !c.arguments.is_empty() {
+                                        return self.poison(c.span, "msg.mutate() takes no arguments");
+                                    }
+                                    let Some(layout) = inner.struct_layout() else {
+                                        return self.poison(c.span, format!("msg.mutate() requires a struct message payload, found {}", inner.name()));
+                                    };
+                                    return Expr::new(
+                                        ExprKind::MessageMutate { ctx: Box::new(recv), layout: layout.clone() },
+                                        Ty::Mut(Box::new(Ty::Struct(layout))),
+                                        c.span,
+                                    );
+                                }
+                                "set_status" => {
+                                    if c.arguments.len() != 1 {
+                                        return self.poison(c.span, "msg.set_status(status) takes exactly one argument");
+                                    }
+                                    let Some(arg) = c.arguments.first().and_then(|a| a.as_expression()) else {
+                                        return self.poison(c.span, "spread set_status arguments are unsupported");
+                                    };
+                                    let status = self.expr(arg, Some(Ty::I32));
+                                    if !status.ty.is_integer() {
+                                        self.at(arg.span(), "message status must be an integer/MessageStatus enum value");
+                                    }
+                                    return Expr::new(
+                                        ExprKind::MessageSetStatus { ctx: Box::new(recv), status: Box::new(status) },
+                                        Ty::Void,
+                                        c.span,
+                                    );
+                                }
+                                "status" => {
+                                    if !c.arguments.is_empty() {
+                                        return self.poison(c.span, "msg.status() takes no arguments");
+                                    }
+                                    return Expr::new(
+                                        ExprKind::MessageStatusGet { ctx: Box::new(recv) },
+                                        Ty::I32,
+                                        c.span,
+                                    );
+                                }
+                                "attach" => {
+                                    if c.arguments.len() != 1 {
+                                        return self.poison(c.span, "msg.attach(value) takes exactly one argument");
+                                    }
+                                    let Some(arg) = c.arguments.first().and_then(|a| a.as_expression()) else {
+                                        return self.poison(c.span, "spread attach arguments are unsupported");
+                                    };
+                                    let value = self.expr(arg, None);
+                                    let type_name = value.ty.struct_layout().map(|l| l.name.clone()).unwrap_or_else(|| value.ty.name().into_owned());
+                                    let type_key = crate::runtime::msg_type_key(&type_name);
+                                    let (size, align) = value.ty.struct_layout().map(|l| (l.size, l.align)).unwrap_or((8, 8));
+                                    return Expr::new(
+                                        ExprKind::MessageAttach { ctx: Box::new(recv), value: Box::new(value), type_name, type_key, size, align },
+                                        Ty::Void,
+                                        c.span,
+                                    );
+                                }
+                                "has" => {
+                                    if !c.arguments.is_empty() {
+                                        return self.poison(c.span, "msg.has<T>() takes no arguments");
+                                    }
+                                    let Some(args) = c.type_arguments.as_ref() else {
+                                        return self.poison(c.span, "msg.has<T>() requires an explicit type argument");
+                                    };
+                                    if args.params.len() != 1 { return self.poison(c.span, "msg.has<T>() requires exactly one type"); }
+                                    let ty = match self.lowerer.resolve_ty(&args.params[0]) { Ok(t)=>t, Err(e)=>return self.poison(c.span,e.to_string()) };
+                                    let type_name = ty.struct_layout().map(|l| l.name.clone()).unwrap_or_else(|| ty.name().into_owned());
+                                    let type_key = crate::runtime::msg_type_key(&type_name);
+                                    return Expr::new(
+                                        ExprKind::MessageHas { ctx: Box::new(recv), type_name, type_key },
+                                        Ty::Bool,
+                                        c.span,
+                                    );
+                                }
+                                "get" => {
+                                    if !c.arguments.is_empty() {
+                                        return self.poison(c.span, "msg.get<T>() takes no arguments");
+                                    }
+                                    let Some(args) = c.type_arguments.as_ref() else {
+                                        return self.poison(c.span, "msg.get<T>() requires an explicit type argument");
+                                    };
+                                    if args.params.len() != 1 { return self.poison(c.span, "msg.get<T>() requires exactly one type"); }
+                                    let ty = match self.lowerer.resolve_ty(&args.params[0]) { Ok(t)=>t, Err(e)=>return self.poison(c.span,e.to_string()) };
+                                    let layout = ty.struct_layout();
+                                    let type_name = layout.as_ref().map(|l| l.name.clone()).unwrap_or_else(|| ty.name().into_owned());
+                                    let type_key = crate::runtime::msg_type_key(&type_name);
+                                    // Return Option<T> (tagged 16-byte option block) for typed access.
+                                    return Expr::new(
+                                        ExprKind::MessageGet { ctx: Box::new(recv), type_name, type_key, layout: layout.clone() },
+                                        Ty::Option(Box::new(ty)),
+                                        c.span,
+                                    );
+                                }
+                                _ => {
+                                    return self.poison(c.span, format!("unknown message context method `{mname}`"));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 // Option<T> constructors.
                 if let Expression::Identifier(id) = &c.callee {
                     match id.name.as_str() {
@@ -2518,6 +2743,13 @@ fn is_comparison(op: BinaryOperator) -> bool {
 }
 
 /// Resolve a TS type annotation to a [`Ty`].
+fn message_type_info(inner: &Ty) -> (String, Option<Arc<StructLayout>>) {
+    match inner {
+        Ty::Struct(layout) => (layout.name.clone(), Some(Arc::clone(layout))),
+        other => (other.name().into_owned(), other.struct_layout()),
+    }
+}
+
 /// Build a QueryShape from a Query row type (tuple or single component).
 fn query_shape_from_row(row: &Ty, types: &TypeScope) -> QueryShape {
     let terms_ty: Vec<Ty> = match row {
@@ -2734,6 +2966,30 @@ fn ty_of_x(
                 }
                 "Commands" => Ok(Ty::Commands),
                 "World" => Ok(Ty::World),
+                "MessageReader" => {
+                    let args = r.type_arguments.as_ref().ok_or_else(|| {
+                        crate::diag::plain("MessageReader<T> requires <T>".to_string())
+                    })?;
+                    if args.params.len() != 1 {
+                        return Err(crate::diag::plain(
+                            "MessageReader<T> requires exactly one message type".to_string(),
+                        ));
+                    }
+                    let inner = ty_of_x(&args.params[0], host, env)?;
+                    Ok(Ty::MessageReader(Box::new(inner)))
+                }
+                "MessageWriter" => {
+                    let args = r.type_arguments.as_ref().ok_or_else(|| {
+                        crate::diag::plain("MessageWriter<T> requires <T>".to_string())
+                    })?;
+                    if args.params.len() != 1 {
+                        return Err(crate::diag::plain(
+                            "MessageWriter<T> requires exactly one message type".to_string(),
+                        ));
+                    }
+                    let inner = ty_of_x(&args.params[0], host, env)?;
+                    Ok(Ty::MessageWriter(Box::new(inner)))
+                }
                 "Added" | "Changed" => {
                     let kind = id.name.as_str();
                     let args = r

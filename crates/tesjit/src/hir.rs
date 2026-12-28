@@ -140,6 +140,20 @@ pub enum FrameLoadKind {
     },
     /// Opaque commands buffer handle.
     Commands,
+    /// Read handle for a message inbox (`MessageReader<T>`).
+    MessageReader {
+        /// Message type name (`DamageMsg`, `PlaceBlockRequested`, ...).
+        message: String,
+        /// Payload layout when known (custom struct messages).
+        layout: Option<Arc<StructLayout>>,
+    },
+    /// Emit handle for a message outbox (`MessageWriter<T>`).
+    MessageWriter {
+        /// Message type name.
+        message: String,
+        /// Payload layout when known.
+        layout: Option<Arc<StructLayout>>,
+    },
 }
 
 /// Shape of a `Query<T>` as seen by the host: ordered list of component
@@ -264,6 +278,17 @@ pub enum Stmt {
         query: usize,
         bindings: Vec<usize>,
         terms: Vec<Ty>,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    /// Iterate a `MessageReader<T>` inbox, yielding a message-context handle per item.
+    MessageFor {
+        reader: usize,
+        binding: usize,
+        /// Message type name (for runtime dispatch).
+        message: String,
+        /// Payload struct layout when known.
+        payload_layout: Option<Arc<StructLayout>>,
         body: Vec<Stmt>,
         span: Span,
     },
@@ -516,6 +541,50 @@ pub enum ExprKind {
     },
     OptionNone {
         ty: Ty,
+    },
+    /// `writer.write(payload)` for `MessageWriter<T>`.
+    MessageWrite {
+        writer: Box<Expr>,
+        payload: Box<Expr>,
+        message: String,
+        payload_size: u64,
+        payload_align: u64,
+    },
+    /// `ctx.mutate()` -> mutable payload pointer (`Mut<T>` / indirect struct).
+    MessageMutate {
+        ctx: Box<Expr>,
+        layout: Arc<StructLayout>,
+    },
+    /// `ctx.set_status(MessageStatus.X)`.
+    MessageSetStatus {
+        ctx: Box<Expr>,
+        status: Box<Expr>,
+    },
+    /// `ctx.status()` -> current status as i32.
+    MessageStatusGet {
+        ctx: Box<Expr>,
+    },
+    /// `ctx.attach(payload)` typed attachment (by payload type name/key).
+    MessageAttach {
+        ctx: Box<Expr>,
+        value: Box<Expr>,
+        type_name: String,
+        type_key: u64,
+        size: u64,
+        align: u64,
+    },
+    /// `ctx.has<T>()` attachment presence.
+    MessageHas {
+        ctx: Box<Expr>,
+        type_name: String,
+        type_key: u64,
+    },
+    /// `ctx.get<T>()` attachment payload pointer (Option-like raw ptr for now).
+    MessageGet {
+        ctx: Box<Expr>,
+        type_name: String,
+        type_key: u64,
+        layout: Option<Arc<StructLayout>>,
     },
 }
 
