@@ -47,6 +47,7 @@ impl Plugin for InteractionPlugin {
     fn build(&self, app: &mut App) {
         message_intercept::init_intercept::<PlaceBlockRequested>(app);
         message_intercept::init_intercept::<BreakBlockRequested>(app);
+        message_intercept::init_intercept::<UseBlockRequested>(app);
         app.add_message::<PlaceBlockRequested>()
             .add_message::<BreakBlockRequested>()
             .add_message::<BreakBlockApplied>()
@@ -63,7 +64,7 @@ impl Plugin for InteractionPlugin {
                         handle_break_block,
                     )
                         .chain(),
-                    handle_use_block,
+                    (message_intercept::intercept_phase_clone::<UseBlockRequested>, handle_use_block).chain(),
                 )
                     .chain()
                     .after(crate::events::dispatch_incoming)
@@ -91,7 +92,7 @@ pub struct BreakBlockRequested {
 /// Bridged from `events.rs::dispatch_incoming` (client `ClientMessage::UseBlock`):
 /// the client wants to use a block entity (open a door, sit in a bed, ...).
 /// The server resolves the animation state; see [`handle_use_block`].
-#[derive(Message)]
+#[derive(Message, Clone, Debug)]
 pub struct UseBlockRequested {
     pub player_id: PlayerId,
     pub pos: BlockPos,
@@ -180,8 +181,8 @@ fn within_reach(player_pos: Vec3, target: BlockPos) -> (bool, f32) {
 /// Bridged from `events.rs::dispatch_incoming` (client `ClientMessage::UseBlock`):
 /// resolve the used block's animation state and broadcast it. The server owns
 /// the state; the client only ever asked.
-fn handle_use_block(
-    mut events: MessageReader<UseBlockRequested>,
+pub(crate) fn handle_use_block(
+    inbox: Res<crate::message_intercept::InterceptInbox<UseBlockRequested>>,
     player_map: Res<PlayerMap>,
     positions: Query<&PlayerPosition>,
     world: ResMut<ChunkWorld>,
@@ -190,7 +191,15 @@ fn handle_use_block(
     mut registry: ResMut<crate::entities::EntityRegistry>,
     mut outgoing: MessageWriter<OutgoingPacket>,
 ) {
-    for ev in events.read() {
+    for rec in inbox.records.iter() {
+        if !rec.status().is_pass() {
+            debug!(
+                "[UseBlock] Skipping {:?} for PlayerId {:?} at {:?} (status={:?})",
+                rec.payload(), rec.payload().player_id, rec.payload().pos, rec.status()
+            );
+            continue;
+        }
+        let ev = rec.payload();
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
             warn!("[UseBlock] Player ID {:?} not in PlayerMap", ev.player_id);
             continue;

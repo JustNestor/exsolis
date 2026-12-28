@@ -3452,8 +3452,10 @@ impl Plugin for TsScriptingPlugin {
                     // phase and before default handlers.
                     .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::PlaceBlockRequested>)
                     .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::BreakBlockRequested>)
+                    .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::UseBlockRequested>)
                     .before(crate::interaction::handle_place_block)
-                    .before(crate::interaction::handle_break_block),
+                    .before(crate::interaction::handle_break_block)
+                    .before(crate::interaction::handle_use_block),
             )
             .add_systems(
                 Update,
@@ -3527,6 +3529,15 @@ struct BreakBlockRequestedTs {
     z: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct UseBlockRequestedTs {
+    player_id: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+}
+
 fn face_to_i32(face: exsolis_common::Face) -> i32 {
     match face {
         exsolis_common::Face::Top => 0,
@@ -3560,6 +3571,41 @@ struct EngineInterceptBridge {
     apply: fn(&mut World, &TsRuntime),
 }
 
+fn stage_use_block_intercept(world: &mut World, runtime: &TsRuntime) {
+    if let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::UseBlockRequested>>() {
+        if inbox.records.is_empty() { runtime.stage_engine_message_inbox("UseBlockRequested", Vec::new()); }
+        else {
+            let payloads: Vec<Vec<u8>> = inbox.records.iter().map(|rec| {
+                let p = rec.payload();
+                let msg = UseBlockRequestedTs { player_id: p.player_id as i64, x: p.pos.x, y: p.pos.y, z: p.pos.z };
+                unsafe { std::slice::from_raw_parts((&msg as *const UseBlockRequestedTs) as *const u8, std::mem::size_of::<UseBlockRequestedTs>()) }.to_vec()
+            }).collect();
+            runtime.stage_engine_message_inbox("UseBlockRequested", payloads);
+        }
+    }
+}
+fn apply_use_block_intercept(world: &mut World, runtime: &TsRuntime) {
+    let results = runtime.take_engine_message_results("UseBlockRequested");
+    if results.is_empty() { return; }
+    if let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::InterceptInbox<crate::interaction::UseBlockRequested>>() {
+        for (rec, res) in inbox.records.iter_mut().zip(results.into_iter()) {
+            if res.payload.len() == std::mem::size_of::<UseBlockRequestedTs>() {
+                let ts = unsafe { *(res.payload.as_ptr() as *const UseBlockRequestedTs) };
+                let new_pos = exsolis_common::BlockPos::new(ts.x, ts.y, ts.z);
+                let new_player_id = ts.player_id as u64;
+                let changed = rec.payload().player_id != new_player_id || rec.payload().pos != new_pos;
+                let payload = if changed { rec.mutate("ts:update_system", crate::message_intercept::Priority::Normal) } else { rec.payload_mut_untracked() };
+                payload.player_id = new_player_id; payload.pos = new_pos;
+            }
+            match res.status {
+                1 => rec.set_status(crate::message_intercept::MessageStatus::Handled, "ts:update_system", crate::message_intercept::Priority::Normal),
+                2 => rec.set_status(crate::message_intercept::MessageStatus::Canceled, "ts:update_system", crate::message_intercept::Priority::Normal),
+                _ => {}
+            }
+        }
+    }
+}
+
 const ENGINE_INTERCEPT_BRIDGES: &[EngineInterceptBridge] = &[
     EngineInterceptBridge {
         name: "PlaceBlockRequested",
@@ -3570,6 +3616,11 @@ const ENGINE_INTERCEPT_BRIDGES: &[EngineInterceptBridge] = &[
         name: "BreakBlockRequested",
         stage: stage_break_block_intercept,
         apply: apply_break_block_intercept,
+    },
+    EngineInterceptBridge {
+        name: "UseBlockRequested",
+        stage: stage_use_block_intercept,
+        apply: apply_use_block_intercept,
     },
 ];
 
