@@ -213,8 +213,19 @@ pub struct TesjitRuntime {
     msg_inboxes: RefCell<std::collections::HashMap<u64, MsgInboxState>>,
     /// Message outboxes keyed by message type id.
     msg_outboxes: RefCell<std::collections::HashMap<u64, MsgOutboxState>>,
-    /// Audit marks: (message type id, action code 1=mutate).
-    msg_audits: RefCell<Vec<(u64, u8)>>,
+    /// Audit marks for message mutations/actions performed by TS code.
+    msg_audits: RefCell<Vec<MsgAudit>>,
+    /// Current TS system name (set by host before invoking a system).
+    current_system: RefCell<String>,
+}
+
+/// Audit record for a TS message runtime action (testable / host-visible).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MsgAudit {
+    pub msg_type: u64,
+    pub msg_name: String,
+    pub action: &'static str,
+    pub system: String,
 }
 
 /// Stable FNV-1a hash for message/type names used as runtime keys.
@@ -338,6 +349,7 @@ impl TesjitRuntime {
             msg_inboxes: RefCell::new(std::collections::HashMap::new()),
             msg_outboxes: RefCell::new(std::collections::HashMap::new()),
             msg_audits: RefCell::new(Vec::new()),
+            current_system: RefCell::new(String::new()),
         }
     }
 
@@ -429,6 +441,46 @@ impl TesjitRuntime {
         } else {
             Vec::new()
         }
+    }
+
+    /// Set current TS system identity for audit metadata.
+    pub fn set_current_system(&self, name: &str) {
+        *self.current_system.borrow_mut() = name.to_owned();
+    }
+
+    /// Clear recorded message runtime audits.
+    pub fn clear_msg_audits(&self) {
+        self.msg_audits.borrow_mut().clear();
+    }
+
+    /// Take recorded message runtime audits (drains buffer).
+    pub fn take_msg_audits(&self) -> Vec<MsgAudit> {
+        std::mem::take(&mut *self.msg_audits.borrow_mut())
+    }
+
+    fn msg_name_for_key(&self, key: u64) -> String {
+        if let Some(s) = self.msg_inboxes.borrow().get(&key) {
+            if !s.name.is_empty() {
+                return s.name.clone();
+            }
+        }
+        if let Some(s) = self.msg_outboxes.borrow().get(&key) {
+            if !s.name.is_empty() {
+                return s.name.clone();
+            }
+        }
+        String::new()
+    }
+
+    fn record_msg_audit(&self, msg_type: u64, action: &'static str) {
+        let msg_name = self.msg_name_for_key(msg_type);
+        let system = self.current_system.borrow().clone();
+        self.msg_audits.borrow_mut().push(MsgAudit {
+            msg_type,
+            msg_name,
+            action,
+            system,
+        });
     }
 
     pub fn msg_inbox_statuses(&self, name: &str) -> Vec<i32> {
@@ -1103,7 +1155,7 @@ pub extern "C" fn __tesjit_msg_ctx(reader: *mut u8, index: i64) -> *mut u8 {
 pub extern "C" fn __tesjit_msg_mutate(ctx: *mut u8) -> *mut u8 {
     if ctx.is_null() { return std::ptr::null_mut(); }
     let c = unsafe { &*(ctx as *const MsgCtx) };
-    current().msg_audits.borrow_mut().push((c.msg_type, 1u8)); // 1=mutate
+    current().record_msg_audit(c.msg_type, "mutate");
     c.payload_ptr
 }
 
@@ -1130,6 +1182,7 @@ pub extern "C" fn __tesjit_msg_set_status(ctx: *mut u8, status: i32) {
     let ctx = unsafe { &mut *(ctx as *mut MsgCtx) };
     // Monotonic: Pass(0) -> Handled(1)|Canceled(2) only. Terminal states stick.
     if ctx.status == 0 && (status == 1 || status == 2) {
+        current().record_msg_audit(ctx.msg_type, "set_status");
         ctx.status = status;
     }
 }
@@ -1143,6 +1196,7 @@ pub extern "C" fn __tesjit_msg_attach(ctx: *mut u8, type_key: i64, value: *mut u
         .to_vec()
         .into_boxed_slice();
     let attachments = unsafe { &mut *ctx.attachments };
+    current().record_msg_audit(ctx.msg_type, "attach");
     // Overwrite replaces the old AttachmentValue, freeing its buffer.
     attachments.by_type.insert(
         type_key as u64,

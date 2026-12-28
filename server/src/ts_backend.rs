@@ -2967,6 +2967,26 @@ impl TsRuntime {
 /// - `Query` → one i64 slot: pointer to `QueryInput { chunks_addr, chunk_count }`
 /// - `Res`/`Mut` → pointer into a tick-local resource slot
 /// - `Commands` → `COMMANDS_HANDLE` (tick-local `TsCommands`)
+fn priority_rank(p: tesjit::hir::Priority) -> u8 {
+    match p {
+        tesjit::hir::Priority::First => 0,
+        tesjit::hir::Priority::Early => 1,
+        tesjit::hir::Priority::Normal => 2,
+        tesjit::hir::Priority::Late => 3,
+        tesjit::hir::Priority::Last => 4,
+    }
+}
+
+fn intercept_priority_for_system(m: &TsMod, system_name: &str) -> tesjit::hir::Priority {
+    m.compiled
+        .intercepts()
+        .iter()
+        .filter(|ic| ic.system_name == system_name)
+        .min_by_key(|ic| priority_rank(ic.priority))
+        .map(|ic| ic.priority)
+        .unwrap_or(tesjit::hir::Priority::Normal)
+}
+
 fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
     // Message delivery boundary: start a fresh inbox frame and load messages
     // delivered from previous tick (no same-pass loop).
@@ -3002,7 +3022,21 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
         }
     }
 
-    for sys in m.compiled.systems() {
+    let mut systems: Vec<(usize, &tesjit::hir::SystemExport)> =
+        m.compiled.systems().iter().enumerate().collect();
+    systems.sort_by_key(|(decl_idx, sys)| {
+        let name = if !sys.fn_name.is_empty() {
+            sys.fn_name.as_str()
+        } else {
+            ""
+        };
+        (
+            priority_rank(intercept_priority_for_system(m, name)),
+            *decl_idx,
+        )
+    });
+
+    for (_decl_idx, sys) in systems {
         if sys.stage != "update" {
             continue;
         }
@@ -3035,7 +3069,9 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
 
         if entry.frame_loads.is_empty() {
             if entry.params.is_empty() {
+                m.compiled.runtime().set_current_system(name);
                 run_guarded(m, name, |compiled| unsafe { compiled.call_void(name, &[]) });
+                m.compiled.runtime().set_current_system("");
             }
             continue;
         }
@@ -3100,9 +3136,11 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
             slots.push(0);
         }
 
+        m.compiled.runtime().set_current_system(name);
         run_guarded(m, name, |compiled| unsafe {
             compiled.call_void(name, &slots)
         });
+        m.compiled.runtime().set_current_system("");
         drop(live_bufs);
         drop(col_storage);
     }
@@ -5106,6 +5144,84 @@ mod tests {
         assert_eq!(rec.payload().pos.z, 33);
         assert_eq!(rec.payload().player_id, 7);
         assert!(matches!(rec.payload().face, exsolis_common::Face::Top));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_message_intercept_priority_orders_systems() {
+        let dir = mods_dir(&[(
+            "prio.ts",
+            r#"
+            interface PlaceBlockRequested {
+              player_id: i64;
+              x: i32;
+              y: i32;
+              z: i32;
+              face: i32;
+              kind_id: i32;
+              _pad: i32;
+            }
+
+            export function late_sys(r: MessageReader<PlaceBlockRequested>): void {
+              for (const msg of r) {
+                const d = msg.mutate();
+                d.x = d.x + 1 as i32;
+              }
+            }
+
+            export function early_sys(r: MessageReader<PlaceBlockRequested>): void {
+              for (const msg of r) {
+                const d = msg.mutate();
+                d.x = d.x * 10 as i32;
+              }
+            }
+
+            export default {
+              messages: [PlaceBlockRequested],
+              update: [late_sys, early_sys],
+              intercept: [
+                { system: late_sys, message: "PlaceBlockRequested", priority: Priority.Late },
+                { system: early_sys, message: "PlaceBlockRequested", priority: Priority.Early }
+              ]
+            }
+            "#,
+        )]);
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        assert_eq!(runtime.mods.len(), 1);
+
+        let mut world = World::new();
+        world.insert_resource(crate::message_intercept::InterceptInbox::<
+            crate::interaction::PlaceBlockRequested,
+        >::default());
+        {
+            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
+                crate::interaction::PlaceBlockRequested,
+            >>();
+            inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::PlaceBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    kind: "exsolis:stone".to_string(),
+                    face: exsolis_common::Face::Top,
+                },
+            ));
+        }
+        world.insert_resource(runtime);
+
+        ts_tick_system(&mut world);
+
+        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+            crate::interaction::PlaceBlockRequested,
+        >>();
+        assert_eq!(inbox.records.len(), 1);
+        let rec = &inbox.records[0];
+        // early runs first: 1*10=10, late runs second: 10+1=11 (decl order was late,early)
+        assert_eq!(rec.payload().pos.x, 11);
+        assert_eq!(rec.payload().pos.y, 2);
+        assert_eq!(rec.payload().pos.z, 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

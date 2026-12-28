@@ -112,9 +112,43 @@ impl<'a> Lowerer<'a> {
                 "messages" => self.parse_manifest_messages(&p.value, p.span),
                 "intercept" => self.parse_manifest_intercepts(&p.value, p.span),
                 _ => {
-                    // Existing behavior: stage -> function name.
-                    let fn_name = match &p.value {
-                        Expression::Identifier(id) => id.name.to_string(),
+                    // Existing behavior: stage -> function name, or array of names.
+                    match &p.value {
+                        Expression::Identifier(id) => {
+                            let fn_name = id.name.to_string();
+                            self.systems.push(SystemExport {
+                                stage: format!("{key}\0{fn_name}"),
+                                fn_index: usize::MAX,
+                                fn_name,
+                            });
+                        }
+                        Expression::ArrayExpression(arr) => {
+                            for el in &arr.elements {
+                                match el {
+                                    oxc_ast::ast::ArrayExpressionElement::Identifier(id) => {
+                                        let fn_name = id.name.to_string();
+                                        self.systems.push(SystemExport {
+                                            stage: format!("{key}\0{fn_name}"),
+                                            fn_index: usize::MAX,
+                                            fn_name,
+                                        });
+                                    }
+                                    oxc_ast::ast::ArrayExpressionElement::SpreadElement(s) => {
+                                        self.at(s.span, "spread is not supported in system arrays");
+                                    }
+                                    oxc_ast::ast::ArrayExpressionElement::Elision(s) => {
+                                        self.at(s.span, "holes are not supported in system arrays");
+                                    }
+                                    other => {
+                                        if let Some(expr) = other.as_expression() {
+                                            self.at(expr.span(), "export default system arrays must contain function names");
+                                        } else {
+                                            self.at(p.span, "export default system arrays must contain function names");
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         _ => {
                             self.at(
                                 p.span,
@@ -122,13 +156,7 @@ impl<'a> Lowerer<'a> {
                             );
                             continue;
                         }
-                    };
-                    // Encode fn name until pass-2 resolution (fn_index == MAX).
-                    self.systems.push(SystemExport {
-                        stage: format!("{key}\0{fn_name}"),
-                        fn_index: usize::MAX,
-                        fn_name,
-                    });
+                    }
                 }
             }
         }

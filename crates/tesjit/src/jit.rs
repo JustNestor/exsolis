@@ -29,6 +29,8 @@ pub struct Compiled {
     pub fns: HashMap<String, Entry>,
     /// Systems registered via `export default { stage: fn }`.
     pub systems: Vec<SystemExport>,
+    /// Intercept registrations declared by the mod manifest.
+    pub intercepts: Vec<crate::hir::InterceptExport>,
     /// Mod-defined component/resource layouts (for hot-reload hash checks).
     pub components: Vec<ComponentDecl>,
     /// Aggregate layout hash of `components` at compile time.
@@ -65,6 +67,11 @@ impl Compiled {
     /// Systems scheduled by this mod (`export default`).
     pub fn systems(&self) -> &[SystemExport] {
         &self.systems
+    }
+
+    /// Intercept registrations declared by the mod manifest.
+    pub fn intercepts(&self) -> &[crate::hir::InterceptExport] {
+        &self.intercepts
     }
 
     /// Component/resource layouts declared by this mod.
@@ -253,6 +260,7 @@ pub struct Jit {
     src: Src,
     /// Filled by the last successful `compile`.
     systems: Vec<SystemExport>,
+    intercepts: Vec<crate::hir::InterceptExport>,
     components: Vec<ComponentDecl>,
     /// Per-function frame loads (systems only).
     frame_loads: HashMap<String, Vec<crate::hir::FrameLoad>>,
@@ -316,6 +324,7 @@ impl Jit {
             host,
             src,
             systems: Vec::new(),
+            intercepts: Vec::new(),
             components: Vec::new(),
             frame_loads: HashMap::new(),
         })
@@ -331,6 +340,7 @@ impl Jit {
         let module = module.expect("no diagnostics implies a module");
 
         self.systems = module.systems.clone();
+        self.intercepts = module.intercepts.clone();
         self.components = module.components.clone();
         self.frame_loads.clear();
         for f in &module.functions {
@@ -472,6 +482,7 @@ impl Jit {
             runtime,
             fns,
             systems: self.systems,
+            intercepts: self.intercepts,
             components: self.components,
             component_layout_hash,
         })

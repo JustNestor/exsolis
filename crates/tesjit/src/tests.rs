@@ -1899,6 +1899,42 @@ fn message_get_struct_attachment_shape() {
 }
 
 #[test]
+fn message_mutate_records_rich_audit_metadata() {
+    let src = r#"
+        interface M { v: i64; }
+        export function touch(r: MessageReader<M>): void {
+            for (const msg of r) {
+                const d = msg.mutate();
+                d.v = d.v + 1 as i64;
+            }
+        }
+        export default { messages: [M] }
+    "#;
+    let mut jit = JitBuilder::new("<msg-audit>", std::sync::Arc::from(src))
+        .build()
+        .unwrap();
+    jit.compile(src).unwrap();
+    let compiled = jit.finish().unwrap();
+    compiled.runtime().reset_fuel(super::runtime::DEFAULT_FUEL);
+    compiled.runtime().reset_msg_inbox("M");
+    compiled
+        .runtime()
+        .push_msg_inbox_record("M", 9i64.to_le_bytes().to_vec());
+    compiled.runtime().clear_msg_audits();
+    compiled.runtime().set_current_system("touch");
+    let inbox = compiled.runtime().msg_inbox_ptr("M") as i64;
+    unsafe {
+        compiled.call_void("touch", &[inbox]);
+    }
+    let audits = compiled.runtime().take_msg_audits();
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].msg_name, "M");
+    assert_eq!(audits[0].msg_type, super::runtime::msg_type_key("M"));
+    assert_eq!(audits[0].action, "mutate");
+    assert_eq!(audits[0].system, "touch");
+}
+
+#[test]
 fn message_status_is_monotonic_terminal() {
     let src = r#"
         interface M { v: i64; }
