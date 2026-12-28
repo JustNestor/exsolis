@@ -263,25 +263,60 @@ impl McPack {
             .join(&self.namespace)
             .join("models")
             .join("item");
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return out;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) => {
+                bevy_log::warn!(
+                    "McPack: cannot scan item models in {}: {error}",
+                    dir.display()
+                );
+                return out;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    bevy_log::warn!(
+                        "McPack: cannot read an item model entry in {}: {error}",
+                        dir.display()
+                    );
+                    continue;
+                }
+            };
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                bevy_log::warn!(
+                    "McPack: item model filename is not valid UTF-8: {}",
+                    path.display()
+                );
                 continue;
             };
             if exsolis_common::mc_item_template(stem) {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) => {
+                    bevy_log::warn!(
+                        "McPack: cannot read item model {}: {error}",
+                        path.display()
+                    );
+                    continue;
+                }
             };
-            let Ok(json) = serde_json::from_str::<Value>(&text) else {
-                continue;
+            let json = match serde_json::from_str::<Value>(&text) {
+                Ok(json) => json,
+                Err(error) => {
+                    bevy_log::warn!(
+                        "McPack: cannot parse item model {}: {error}",
+                        path.display()
+                    );
+                    continue;
+                }
             };
             if let Some(layer) = self.resolve_layer0(&json, &dir, 0) {
                 out.insert(
@@ -290,6 +325,12 @@ impl McPack {
                 );
             } else if let Some(key) = self.fallback_icon(stem) {
                 out.insert(format!("{}:{stem}", self.namespace), key);
+            } else {
+                bevy_log::warn!(
+                    "McPack: skipping item icon `{}:{stem}` from {}: no resolvable layer0 texture or direct texture fallback",
+                    self.namespace,
+                    path.display()
+                );
             }
         }
         out

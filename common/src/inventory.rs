@@ -77,6 +77,16 @@ impl Inventory {
         self.held
     }
 
+    /// Set the cursor-held stack, clamping it to the inventory stack limit.
+    pub fn set_held(&mut self, held: Option<Slot>) {
+        self.held = held.and_then(|slot| {
+            (slot.amount > 0).then_some(Slot {
+                item: slot.item,
+                amount: slot.amount.min(MAX_STACK),
+            })
+        });
+    }
+
     /// No-op (not an error) if `index >= HOTBAR_SIZE`: an out-of-range
     /// `ClientMessage::SelectHotbar` from a modified/buggy client just
     /// gets ignored rather than panicking the server.
@@ -327,5 +337,30 @@ mod tests {
         let mut inv = Inventory::new();
         assert!(!inv.click(36, false));
         assert!(!inv.click(999, true));
+    }
+
+    #[test]
+    fn set_held_clamps_and_clears_stack() {
+        let mut inv = Inventory::new();
+        inv.set_held(Some(Slot {
+            item: 7,
+            amount: u8::MAX,
+        }));
+        assert_eq!(
+            inv.held(),
+            Some(Slot {
+                item: 7,
+                amount: 64
+            })
+        );
+
+        inv.set_held(Some(Slot { item: 7, amount: 0 }));
+        assert_eq!(inv.held(), None);
+        inv.set_held(Some(Slot {
+            item: 7,
+            amount: 12,
+        }));
+        inv.set_held(None);
+        assert_eq!(inv.held(), None);
     }
 }
