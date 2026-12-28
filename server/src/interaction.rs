@@ -19,6 +19,8 @@ use bevy_app::prelude::*;
 use bevy_ecs::message::Message;
 use bevy_ecs::prelude::*;
 use bevy_log::{debug, warn};
+
+use crate::message_intercept::{self, InterceptInbox};
 use exsolis_common::BLOCK_ACTION_MAX_LEN;
 use exsolis_common::{
     AIR_ID, BlockAnimState, BlockId, BlockPos, ChunkCoord, PlayerId, ServerMessage,
@@ -43,6 +45,7 @@ pub struct InteractionPlugin;
 
 impl Plugin for InteractionPlugin {
     fn build(&self, app: &mut App) {
+        message_intercept::init_intercept::<PlaceBlockRequested>(app);
         app.add_message::<PlaceBlockRequested>()
             .add_message::<BreakBlockRequested>()
             .add_message::<BreakBlockApplied>()
@@ -52,7 +55,12 @@ impl Plugin for InteractionPlugin {
                 Update,
                 (
                     handle_select_hotbar,
-                    (handle_place_block, handle_break_block),
+                    (
+                        message_intercept::intercept_phase_clone::<PlaceBlockRequested>,
+                        handle_place_block,
+                        handle_break_block,
+                    )
+                        .chain(),
                     handle_use_block,
                 )
                     .chain()
@@ -64,7 +72,7 @@ impl Plugin for InteractionPlugin {
 
 /// Bridged from `events.rs::dispatch_incoming`, same shape as
 /// `chunks::RenderDistanceRequested`.
-#[derive(Message)]
+#[derive(Message, Clone, Debug)]
 pub struct PlaceBlockRequested {
     pub player_id: PlayerId,
     pub pos: BlockPos,
@@ -330,7 +338,7 @@ fn apply_and_broadcast(
 }
 
 pub(crate) fn handle_place_block(
-    mut events: MessageReader<PlaceBlockRequested>,
+    inbox: Res<InterceptInbox<PlaceBlockRequested>>,
     player_map: Res<PlayerMap>,
     positions: Query<&PlayerPosition>,
     looks: Query<&crate::movement::PlayerLook>,
@@ -343,7 +351,17 @@ pub(crate) fn handle_place_block(
     mut hotbar_log: ResMut<HotbarSyncLog>,
     mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
-    for ev in events.read() {
+    for record in inbox.iter() {
+        if !record.status().is_pass() {
+            debug!(
+                "[PlaceBlock] Skipping {:?} for PlayerId {:?}: status {:?}",
+                record.payload().pos,
+                record.payload().player_id,
+                record.status()
+            );
+            continue;
+        }
+        let ev = record.payload();
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
             warn!("[PlaceBlock] Player ID {:?} not in PlayerMap", ev.player_id);
             continue;
@@ -816,5 +834,78 @@ pub(crate) fn handle_break_block(
                 blocks.name(drop_id)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message_intercept::{InterceptInbox, MessageStatus, Priority};
+    use bevy_app::prelude::*;
+    use bevy_ecs::message::Messages;
+    use bevy_internal::MinimalPlugins;
+    use exsolis_common::{BlockPos, Face, PlayerId};
+
+    fn place_req() -> PlaceBlockRequested {
+        PlaceBlockRequested {
+            player_id: 1 as PlayerId,
+            pos: BlockPos::new(0, 0, 0),
+            kind: "exsolis:stone".to_string(),
+            face: Face::Top,
+        }
+    }
+
+    #[test]
+    fn place_block_interceptor_can_cancel_and_message_stays_visible() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        message_intercept::init_intercept::<PlaceBlockRequested>(&mut app);
+        app.add_message::<PlaceBlockRequested>();
+        app.add_systems(Update, message_intercept::intercept_phase_clone::<PlaceBlockRequested>);
+
+        app.world_mut()
+            .resource_mut::<message_intercept::InterceptHandlers<PlaceBlockRequested>>()
+            .register("deny", Priority::Early, |ctx| {
+                ctx.set_status(MessageStatus::Canceled, "deny", Priority::Early);
+            });
+
+        app.world_mut()
+            .resource_mut::<Messages<PlaceBlockRequested>>()
+            .write(place_req());
+        app.update();
+
+        let inbox = app.world().resource::<InterceptInbox<PlaceBlockRequested>>();
+        assert_eq!(inbox.records.len(), 1);
+        assert_eq!(inbox.records[0].status(), MessageStatus::Canceled);
+        assert_eq!(inbox.records[0].payload().kind, "exsolis:stone");
+        // default phase would skip this because status != Pass
+        assert!(!inbox.records[0].status().is_pass());
+    }
+
+    #[test]
+    fn place_block_interceptor_can_mutate_payload_and_audit() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        message_intercept::init_intercept::<PlaceBlockRequested>(&mut app);
+        app.add_message::<PlaceBlockRequested>();
+        app.add_systems(Update, message_intercept::intercept_phase_clone::<PlaceBlockRequested>);
+
+        app.world_mut()
+            .resource_mut::<message_intercept::InterceptHandlers<PlaceBlockRequested>>()
+            .register("mutate_kind", Priority::Normal, |ctx| {
+                let p = ctx.mutate("mutate_kind", Priority::Normal);
+                p.kind = "exsolis:dirt".to_string();
+            });
+
+        app.world_mut()
+            .resource_mut::<Messages<PlaceBlockRequested>>()
+            .write(place_req());
+        app.update();
+
+        let inbox = app.world().resource::<InterceptInbox<PlaceBlockRequested>>();
+        assert_eq!(inbox.records.len(), 1);
+        assert_eq!(inbox.records[0].status(), MessageStatus::Pass);
+        assert_eq!(inbox.records[0].payload().kind, "exsolis:dirt");
+        assert!(inbox.records[0].audit().iter().any(|a| a.action == "mutate" && a.handler == "mutate_kind"));
     }
 }
