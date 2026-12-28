@@ -8,7 +8,7 @@
 //! mapping `minecraft/block/stone` ->
 //! `<pack>/assets/minecraft/textures/block/stone.png`).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::loader::baked::BakedModel;

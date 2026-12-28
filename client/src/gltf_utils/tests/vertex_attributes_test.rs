@@ -1,6 +1,6 @@
 //! Tests for vertex attribute conversion
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::gltf_utils::EngineVertexAttribute;
 use crate::gltf_utils::vertex_attributes::*;

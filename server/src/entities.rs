@@ -10,7 +10,7 @@
 //! render path. `PlayerMap` still exists because input handling wants a
 //! `PlayerId <-> Entity` lookup, but it is now a view over this registry.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;

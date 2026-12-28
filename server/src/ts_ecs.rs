@@ -1,7 +1,8 @@
 //! Bevy table access for tesjit's zero-copy query ABI.
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -620,7 +621,7 @@ impl QueryPlan {
             }
         }
         let mut filters = Vec::with_capacity(query_filters.len());
-        let mut filter_kinds = HashMap::new();
+        let mut filter_kinds = HashMap::default();
         for filter in query_filters {
             let component = registry.get(&filter.component.name).ok_or_else(|| {
                 format!(
@@ -1070,7 +1071,7 @@ impl QuerySystem {
             return Err(format!("query system `{name}` exceeds the argument limit"));
         }
         let mut linked = Vec::with_capacity(params.len());
-        let mut access = HashMap::new();
+        let mut access = HashMap::default();
         for param in params {
             match param {
                 Ty::Query(row, filters) => {

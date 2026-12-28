@@ -4,8 +4,8 @@
 //! service as fastpak archives, and the listener is stopped after 30 idle
 //! seconds with no connected Renet clients.
 
+use rustc_hash::FxHashMap as HashMap;
 use std::{
-    collections::HashMap,
     fs,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -63,14 +63,14 @@ impl AssetCatalog {
         let (assets, files, disk_state) =
             scan_catalog(&assets_root, &mods_root).unwrap_or_else(|e| {
                 warn!("could not build asset catalog: {e}");
-                (HashMap::new(), HashMap::new(), HashMap::new())
+                (HashMap::default(), HashMap::default(), HashMap::default())
             });
         Self {
             assets,
             files,
             disk_state,
             last_scan: Instant::now(),
-            delta_cache: RwLock::new(HashMap::new()),
+            delta_cache: RwLock::new(HashMap::default()),
         }
     }
 
@@ -578,7 +578,7 @@ fn scan_catalog(
     // source, then ship only allowlisted extensions. Raw `.gltf`/`.bin`
     // sources stay out of the pak (but remain mtime-tracked for hot-reload).
     // A committed `.glb` next to a `.gltf` wins over conversion.
-    let mut shippable: HashMap<String, PathBuf> = HashMap::new();
+    let mut shippable: HashMap<String, PathBuf> = HashMap::default();
     for (logical_path, disk_path) in &files {
         if logical_path.ends_with(".gltf") {
             continue;
@@ -621,7 +621,7 @@ fn scan_catalog(
     // `.exsolis/cache` rather than next to the source — writing it beside
     // the source would make the catalog pick it up on the next scan and ship
     // a second, redundant copy of the model to every client.
-    let mut normalized: HashMap<String, PathBuf> = HashMap::new();
+    let mut normalized: HashMap<String, PathBuf> = HashMap::default();
     // Scratch space for generated artifacts. Kept out of the asset tree so
     // the catalog never sees them.
     let cache_dir = std::path::PathBuf::from(".exsolis/cache/gltf-pack");
@@ -785,7 +785,7 @@ fn discover_client_assets(
         Ok(())
     }
 
-    let mut files = HashMap::new();
+    let mut files = HashMap::default();
     if assets_root.is_dir() {
         walk_assets(assets_root, assets_root, "", false, &mut files)
             .map_err(|e| format!("{}: {e}", assets_root.display()))?;
@@ -812,7 +812,7 @@ fn is_client_asset_path(path: &Path) -> bool {
 fn snapshot_files(
     files: &HashMap<String, PathBuf>,
 ) -> std::io::Result<HashMap<String, (u64, Option<SystemTime>)>> {
-    let mut out = HashMap::with_capacity(files.len());
+    let mut out = HashMap::with_capacity_and_hasher(files.len(), Default::default());
     for (logical_path, path) in files {
         let metadata = fs::metadata(path)?;
         out.insert(
@@ -862,11 +862,11 @@ mod tests {
     #[test]
     fn make_delta_rejects_asset_missing_from_catalog() {
         let catalog = AssetCatalog {
-            assets: HashMap::new(),
-            files: HashMap::new(),
-            disk_state: HashMap::new(),
+            assets: HashMap::default(),
+            files: HashMap::default(),
+            disk_state: HashMap::default(),
             last_scan: Instant::now(),
-            delta_cache: RwLock::new(HashMap::new()),
+            delta_cache: RwLock::new(HashMap::default()),
         };
         let requested = AssetHash {
             path: "missing.png".to_owned(),
@@ -904,11 +904,11 @@ mod tests {
             checksum,
         };
         let catalog = AssetCatalog {
-            assets: HashMap::from([(requested.path.clone(), requested.clone())]),
-            files: HashMap::from([(requested.path.clone(), file)]),
-            disk_state: HashMap::new(),
+            assets: [(requested.path.clone(), requested.clone())].into_iter().collect(),
+            files: [(requested.path.clone(), file)].into_iter().collect(),
+            disk_state: HashMap::default(),
             last_scan: Instant::now(),
-            delta_cache: RwLock::new(HashMap::new()),
+            delta_cache: RwLock::new(HashMap::default()),
         };
 
         let (bytes1, included1) = catalog.make_delta(std::slice::from_ref(&requested)).unwrap();

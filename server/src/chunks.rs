@@ -8,7 +8,8 @@ use bevy_tasks::futures_lite::future;
 use bevy_tasks::{AsyncComputeTaskPool, Task};
 use exsolis_common::{AIR_ID, BlockId, ChunkBlocks, ChunkCoord};
 use glam::Vec3;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use rustc_hash::FxHashMap as HashMap;
 
 /// Sent unless the client overrides it via `ClientMessage::SetRenderDistance`.
 pub const DEFAULT_RENDER_DISTANCE: u8 = 5;

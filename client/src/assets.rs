@@ -6,7 +6,7 @@
 
 use std::{
     any::Any,
-    collections::HashMap,
+    
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -15,6 +15,7 @@ use std::{
 };
 
 use bevy_app::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
 use exsolis_common::{AssetHash, ClientMessage, ServerMessage, UiPatchOp, UiValue};
@@ -866,7 +867,7 @@ fn reconcile_extracted(
     let mut missing = Vec::new();
     let mut next = BlobManifest {
         version: 2,
-        entries: HashMap::new(),
+        entries: HashMap::default(),
     };
 
     for asset in manifest {
@@ -1306,7 +1307,7 @@ mod tests {
             &paths.manifest,
             &BlobManifest {
                 version: 2,
-                entries: HashMap::from([(
+                entries: std::iter::FromIterator::from_iter([(
                     asset.path.clone(),
                     BlobManifestEntry {
                         checksum: asset.checksum,
@@ -1416,7 +1417,7 @@ mod tests {
             &paths.manifest,
             &BlobManifest {
                 version: 2,
-                entries: HashMap::from([(
+                entries: std::iter::FromIterator::from_iter([(
                     asset.path.clone(),
                     BlobManifestEntry {
                         checksum: asset.checksum,
@@ -1449,7 +1450,7 @@ mod tests {
             &paths.manifest,
             &BlobManifest {
                 version: 2,
-                entries: HashMap::from([(
+                entries: std::iter::FromIterator::from_iter([(
                     asset.path.clone(),
                     BlobManifestEntry {
                         checksum: asset.checksum,

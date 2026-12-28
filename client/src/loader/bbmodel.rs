@@ -16,7 +16,7 @@
 //! with pivots, mesh-local vertices, per-face UV rects, animator keyframes)
 //! match those docs.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 
 use serde_json::Value;
@@ -89,7 +89,7 @@ pub fn parse_bbmodel(text: &str, path: &Path) -> Result<(BbModel, BbLoadReport),
         .to_string();
 
     // Element index by uuid.
-    let mut by_uuid: HashMap<String, &Value> = HashMap::new();
+    let mut by_uuid: HashMap<String, &Value> = HashMap::default();
     if let Some(els) = doc.get("elements").and_then(|v| v.as_array()) {
         for el in els {
             if let Some(uuid) = el.get("uuid").and_then(|v| v.as_str()) {
@@ -180,7 +180,7 @@ pub fn parse_bbmodel(text: &str, path: &Path) -> Result<(BbModel, BbLoadReport),
     // Animations: summaries only.
     if let Some(anims) = doc.get("animations").and_then(|v| v.as_array()) {
         for a in anims {
-            let mut bones: HashMap<String, (Vec<String>, usize)> = HashMap::new();
+            let mut bones: HashMap<String, (Vec<String>, usize)> = HashMap::default();
             if let Some(map) = a.get("animators").and_then(|v| v.as_object()) {
                 for anim in map.values() {
                     let bname = anim

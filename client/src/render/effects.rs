@@ -4,6 +4,7 @@
 //! network actions to validated, typed inputs for its declared GPU passes.
 
 use std::{collections::HashSet, path::Path};
+use rustc_hash::FxHashMap as HashMap;
 
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
@@ -450,7 +451,7 @@ fn validate_manifest(manifest: &EffectManifest) -> Result<(), String> {
     fn visit_pass(
         id: &str,
         passes: &[EffectPass],
-        marks: &mut std::collections::HashMap<String, u8>,
+        marks: &mut HashMap<String, u8>,
     ) -> bool {
         match marks.get(id) {
             Some(1) => return false,
@@ -470,7 +471,7 @@ fn validate_manifest(manifest: &EffectManifest) -> Result<(), String> {
         marks.insert(id.to_owned(), 2);
         true
     }
-    let mut dependency_marks = std::collections::HashMap::new();
+    let mut dependency_marks = HashMap::default();
     for pass in &manifest.passes {
         if !visit_pass(&pass.id, &manifest.passes, &mut dependency_marks) {
             return Err(format!(

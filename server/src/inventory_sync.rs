@@ -9,6 +9,7 @@
 //! presentation (HUD/inventory screens) belongs to mods/scripts.
 
 use bevy_app::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::prelude::*;
 use bevy_log::debug;
 use exsolis_common::{PlayerId, ServerMessage};
@@ -24,7 +25,7 @@ use crate::net::{self, OutgoingPacket};
 /// selects, failed clicks).
 #[derive(Resource, Default)]
 pub struct HotbarSyncLog {
-    last: std::collections::HashMap<PlayerId, HotbarSync>,
+    last: HashMap<PlayerId, HotbarSync>,
 }
 
 /// One player's hotbar as mirrored on the wire: per-slot

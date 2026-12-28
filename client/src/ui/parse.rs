@@ -27,7 +27,7 @@
 //! problems (typos, unknown attributes) are *warnings* — the widget still
 //! spawns, so one bad attribute can't blank a whole screen.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fmt;
 
 use exsolis_common::UI_MAX_XML_BYTES;
@@ -231,7 +231,7 @@ fn convert(
         on_click: None,
         on_secondary_click: None,
         data: None,
-        attrs: Attrs::new(),
+        attrs: Attrs::default(),
         text: None,
         children: Vec::new(),
         on_pointer_enter: None,
@@ -318,7 +318,7 @@ fn convert(
                     id: None,
                     on_click: None,
                     data: None,
-                    attrs: Attrs::new(),
+                    attrs: Attrs::default(),
                     text: Some(t),
                     children: Vec::new(),
                     on_pointer_enter: None,

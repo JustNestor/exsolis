@@ -9,7 +9,7 @@
 //! block that wanted it — a missing asset should look wrong, not crash
 //! the game.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::fs;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
@@ -418,7 +418,7 @@ fn setup_textures(
     // handed out before (including GLTF textures) — stamp it so uploaders
     // can detect the wipe and re-upload.
     manager.generation = textures.map(|t| t.generation).unwrap_or(0) + 1;
-    let mut loaded: HashMap<String, SampledImageId> = HashMap::new();
+    let mut loaded: HashMap<String, SampledImageId> = HashMap::default();
 
     if discovered.is_empty() {
         // Nothing under assets/ yet. Insert the (empty) manager anyway so

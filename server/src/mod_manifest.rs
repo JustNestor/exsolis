@@ -6,6 +6,7 @@
 //! `mods/types/<id>.d.ts` and the runtime registration, not to this file.
 
 use std::path::{Path, PathBuf};
+use rustc_hash::FxHashMap as HashMap;
 
 use serde::Deserialize;
 
@@ -47,8 +48,8 @@ impl ModManifest {
 }
 
 /// Load every manifest in `root`, keyed by mod id (file stem).
-pub(crate) fn load_all(root: &Path) -> std::collections::HashMap<String, ModManifest> {
-    let mut out = std::collections::HashMap::new();
+pub(crate) fn load_all(root: &Path) -> HashMap<String, ModManifest> {
+    let mut out = HashMap::default();
     let Ok(entries) = std::fs::read_dir(root) else {
         return out;
     };
@@ -73,7 +74,7 @@ pub(crate) fn load_all(root: &Path) -> std::collections::HashMap<String, ModMani
 /// Check that every dependency names a mod that is actually present. Returns
 /// a list of readable error strings (empty when all dependencies resolve).
 pub(crate) fn check_dependencies(
-    manifests: &std::collections::HashMap<String, ModManifest>,
+    manifests: &HashMap<String, ModManifest>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
     for (id, manifest) in manifests {
@@ -118,7 +119,7 @@ mod tests {
 
     #[test]
     fn missing_dependency_is_reported() {
-        let mut manifests = std::collections::HashMap::new();
+        let mut manifests = HashMap::default();
         manifests.insert(
             "a".to_owned(),
             ModManifest {

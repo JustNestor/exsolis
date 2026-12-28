@@ -44,6 +44,7 @@ bevy_ui_widgets.workspace = true
 
 
 glam.workspace = true
+rustc-hash.workspace = true
 image.workspace = true
 winit.workspace = true
 vulkano.workspace = true

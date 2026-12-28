@@ -7,6 +7,7 @@
 //! are on the server.
 
 use bevy_app::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::message::MessageReader;
 use bevy_ecs::prelude::*;
 use bevy_log::{debug, warn};
@@ -78,7 +79,7 @@ pub struct EntityAnimState {
 /// Entity ids keyed by the ECS entity that represents them.
 #[derive(Resource, Default)]
 pub struct ClientEntities {
-    by_id: std::collections::HashMap<EntityId, Entity>,
+    by_id: HashMap<EntityId, Entity>,
 }
 
 impl ClientEntities {

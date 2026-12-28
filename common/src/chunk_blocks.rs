@@ -40,7 +40,7 @@ impl ChunkBlocks {
         assert_eq!(blocks.len(), CHUNK_VOLUME, "chunk must be 32^3 blocks");
 
         // block id -> palette index
-        let mut lookup: HashMap<BlockId, u8> = HashMap::new();
+        let mut lookup: HashMap<BlockId, u8> = HashMap::default();
         let mut palette: Vec<BlockId> = Vec::new();
         for &b in blocks {
             if !lookup.contains_key(&b) {
@@ -62,7 +62,7 @@ impl ChunkBlocks {
             // Widen: allow up to 65536 distinct via 16-bit indices packed as u16 words.
             // Simplest correct fallback: store raw ids as palette of all distinct.
             let mut full: Vec<BlockId> = Vec::new();
-            let mut map: HashMap<BlockId, usize> = HashMap::new();
+            let mut map: HashMap<BlockId, usize> = HashMap::default();
             for &b in blocks {
                 if !map.contains_key(&b) {
                     map.insert(b, full.len());
@@ -161,7 +161,7 @@ impl ChunkBlocks {
     }
 }
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 #[cfg(test)]
 mod tests {

@@ -186,7 +186,7 @@ impl EffectGpuState {
                 &Default::default(),
             )),
             subpass,
-            effects: HashMap::new(),
+            effects: HashMap::default(),
             initialized_effects: HashSet::new(),
             rejected_effects: HashSet::new(),
             graphics_frame: None,

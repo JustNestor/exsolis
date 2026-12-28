@@ -4,6 +4,7 @@
 //! Supports meshes, materials, and textures referenced in the GLTF.
 
 use std::sync::Arc;
+use rustc_hash::FxHashMap as HashMap;
 
 use bevy_ecs::prelude::*;
 use bevy_log::{debug, info, warn};
@@ -1263,16 +1264,16 @@ pub struct UploadedGltf {
 /// All GPU-uploaded GLTF models, keyed by asset path.
 #[derive(Resource, Default)]
 pub struct GltfModels {
-    pub uploaded: std::collections::HashMap<String, UploadedGltf>,
+    pub uploaded: HashMap<String, UploadedGltf>,
     /// Joints and clips per model, kept out of `uploaded` because they are
     /// immutable after load and are read every frame by the palette
     /// composition (which holds a shared borrow of `uploaded` at the time).
-    pub skeletons: std::collections::HashMap<String, Skeleton>,
+    pub skeletons: HashMap<String, Skeleton>,
     /// Arms-only meshes, keyed by the same asset path as `uploaded`. These
     /// reuse the body's materials, so they carry no material of their own.
-    pub viewmodels: std::collections::HashMap<String, GltfGpuMesh>,
+    pub viewmodels: HashMap<String, GltfGpuMesh>,
     /// Per-model pivot the arms were recentred on; see `GltfAsset`.
-    pub viewmodel_pivots: std::collections::HashMap<String, glam::Vec3>,
+    pub viewmodel_pivots: HashMap<String, glam::Vec3>,
     pub pending_paths: std::collections::HashSet<String>,
     /// `TextureManager::generation` textures were last uploaded into.
     pub texture_generation: u64,

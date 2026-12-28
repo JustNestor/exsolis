@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn virtual_list_attrs() {
-        let mut attrs = Attrs::new();
+        let mut attrs = Attrs::default();
         attrs.insert("virtual".to_string(), "false".to_string());
         attrs.insert("item-height".to_string(), "52px".to_string());
         attrs.insert("overscan".to_string(), "3".to_string());
@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn progress_width_is_clamped_to_its_maximum() {
-        let mut attrs = Attrs::new();
+        let mut attrs = Attrs::default();
         attrs.insert("value".to_owned(), "15".to_owned());
         attrs.insert("max".to_owned(), "10".to_owned());
         let mut warnings = Vec::new();
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn progress_with_invalid_max_has_zero_width() {
-        let mut attrs = Attrs::new();
+        let mut attrs = Attrs::default();
         attrs.insert("value".to_owned(), "4".to_owned());
         attrs.insert("max".to_owned(), "0".to_owned());
         let mut warnings = Vec::new();

@@ -17,6 +17,7 @@
 //! no weight blend to compute and the batch stays a single draw call.
 
 use bevy_log::{debug, warn};
+use rustc_hash::FxHashMap as HashMap;
 use glam::{Mat4, Vec3};
 
 use crate::anim::{
@@ -237,7 +238,7 @@ impl Rig {
             joints: joints.iter().map(|j| j.joint.clone()).collect(),
             clips: decode_clips(document, buffers, &joint_of_node, &joints)?,
             upper_body: upper_body_flags(&joints),
-            overrides: std::collections::HashMap::new(),
+            overrides: HashMap::default(),
         };
 
         debug!(
@@ -617,11 +618,11 @@ fn split_by_joint(
     material_index: Option<usize>,
 ) -> Vec<BakedPrimitive> {
     struct Group {
-        remap: std::collections::HashMap<u32, u32>,
+        remap: HashMap<u32, u32>,
         vertices: Vec<GltfVertex>,
         indices: Vec<u32>,
     }
-    let mut groups: std::collections::HashMap<u16, Group> = std::collections::HashMap::new();
+    let mut groups: HashMap<u16, Group> = HashMap::default();
     let mut order: Vec<u16> = Vec::new();
     for tri in indices.chunks_exact(3) {
         let key = vertices[tri[0] as usize].joint;
@@ -817,7 +818,7 @@ fn assign_joints(
         },
         node_index: usize::MAX,
     }];
-    let mut index_of = std::collections::HashMap::with_capacity(order.len());
+    let mut index_of = HashMap::with_capacity_and_hasher(order.len(), Default::default());
     for (slot, &n) in order.iter().enumerate() {
         index_of.insert(n, slot + 1);
     }
@@ -1427,8 +1428,8 @@ mod tests {
         // Group the arm vertices by their bone and look at how far each group
         // moved. A per-bone offset error shows up as a group displacement of
         // metres; real animation keeps an arm-sized group within an arm.
-        let mut by_bone: std::collections::HashMap<u16, Vec<(glam::Vec3, glam::Vec3)>> =
-            std::collections::HashMap::new();
+        let mut by_bone: HashMap<u16, Vec<(glam::Vec3, glam::Vec3)>> =
+            HashMap::default();
         for m in arms {
             for v in &m.vertices {
                 let joint = v.joint;

@@ -5,7 +5,7 @@
 //! triangles with matching UVs. Coordinates are normalized by the file's
 //! bounding box into 0-1 space unless the file already fits.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::loader::baked::BakedTri;
 
@@ -155,7 +155,7 @@ pub fn parse_obj(text: &str, default_texture: &str) -> Result<ObjMesh, String> {
 
 /// Parse a `.mtl` companion: returns `material name -> map_Kd path`.
 pub fn parse_mtl(text: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let mut current: Option<String> = None;
     for line in text.lines() {
         let line = line.trim();

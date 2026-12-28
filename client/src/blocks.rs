@@ -158,7 +158,9 @@ impl Plugin for BlocksPlugin {
             let mut added = 0;
             for name in crate::loader::scan_tc_block_names(&tc) {
                 if registry.id(&name).is_none() {
-                    registry.register_mod(name, true, false, false);
+                    // Custom bbmodel props are non-full blocks: keep them solid for
+                    // collision but transparent so adjacent block faces are not culled.
+                    registry.register_mod(name, true, true, false);
                     added += 1;
                 }
             }

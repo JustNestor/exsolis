@@ -24,7 +24,7 @@
 //! produced by [`pack_block`], the single place that decides what shaders can
 //! know about a block.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use bevy_ecs::prelude::*;
 use bevy_transform::prelude::Transform;
@@ -160,17 +160,25 @@ fn pack_block(
 ) -> u16 {
     let mut packed = block & 0xFF;
     let mut solid = registry.is_solid(block);
-    if solid
-        && let Some(def) = registry.def(block)
+    let mut transparent = registry.is_transparent(block);
+    if let Some(def) = registry.def(block)
         && let Some(model) = crate::loader::McAssets::model_for_baked(baked, &def.name)
         && !model.is_empty()
     {
-        solid = model.quads.iter().any(|q| q.cull.is_some());
+        let has_cull = model.quads.iter().any(|q| q.cull.is_some());
+        if solid {
+            solid = has_cull;
+        }
+        // Custom/non-full models (bbmodel or minecraft json models without
+        // full-cube occlusion) must not hide neighboring block faces.
+        if !transparent && !has_cull {
+            transparent = true;
+        }
     }
     if solid {
         packed |= FLAG_SOLID;
     }
-    if registry.is_transparent(block) {
+    if transparent {
         packed |= FLAG_TRANSPARENT;
     }
     if registry.is_air(block) {
@@ -288,7 +296,7 @@ pub(super) fn update_world_window(
     let baked: &HashMap<String, crate::loader::BakedModel> = match mc.as_ref() {
         Some(m) => &m.baked,
         None => {
-            baked_empty = HashMap::new();
+            baked_empty = HashMap::default();
             &baked_empty
         }
     };

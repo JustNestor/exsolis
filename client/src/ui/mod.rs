@@ -1242,7 +1242,7 @@ fn handle_ui_packets(
                             }
 
                             let reconcile_started = Instant::now();
-                            let mut existing: HashMap<String, Entity> = HashMap::new();
+                            let mut existing: HashMap<String, Entity> = HashMap::default();
                             collect_entities_by_key(
                                 wrapper,
                                 id,
@@ -1250,7 +1250,7 @@ fn handle_ui_packets(
                                 &children_q,
                                 &mut existing,
                             );
-                            let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::new();
+                            let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::default();
                             flatten_defs_by_runtime_key(&old_eval, &mut old_defs);
                             let mut used: HashSet<Entity> = HashSet::new();
                             let content_key = old_eval.runtime_key.clone().unwrap_or_default();
@@ -1482,9 +1482,9 @@ fn handle_ui_packets(
 
                 let reconcile_started = Instant::now();
                 // Collect existing entities for this screen.
-                let mut existing: HashMap<String, Entity> = HashMap::new();
+                let mut existing: HashMap<String, Entity> = HashMap::default();
                 collect_entities_by_key(wrapper, id, &elements, &children_q, &mut existing);
-                let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::new();
+                let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::default();
                 flatten_defs_by_runtime_key(&old_eval, &mut old_defs);
                 let mut used: HashSet<Entity> = HashSet::new();
                 let existing_count = existing.len();
@@ -1569,9 +1569,9 @@ fn handle_ui_packets(
                         let mut partial_abort_remount = false;
                         for p in &partial_parents {
                             let mut old_subdefs: HashMap<String, &parse::WidgetDef> =
-                                HashMap::new();
+                                HashMap::default();
                             flatten_defs_by_runtime_key(p.old_def, &mut old_subdefs);
-                            let mut existing_sub: HashMap<String, Entity> = HashMap::new();
+                            let mut existing_sub: HashMap<String, Entity> = HashMap::default();
                             collect_entities_by_key(
                                 p.parent_entity,
                                 id,
@@ -1934,7 +1934,7 @@ fn handle_virtual_scroll_range_changes(
     children_q: Query<&bevy_ecs::hierarchy::Children>,
 ) {
     // Collect affected screens (edge-triggered by Changed<UiVirtualList>).
-    let mut affected: HashMap<String, Vec<(String, runtime::VirtualWindowHint)>> = HashMap::new();
+    let mut affected: HashMap<String, Vec<(String, runtime::VirtualWindowHint)>> = HashMap::default();
     for (el, virt, computed, scroll_pos) in &changed {
         if !ui.runtimes.contains_key(&el.ui_id) {
             continue;
@@ -2005,9 +2005,9 @@ fn handle_virtual_scroll_range_changes(
         }
 
         let reconcile_started = Instant::now();
-        let mut existing: HashMap<String, Entity> = HashMap::new();
+        let mut existing: HashMap<String, Entity> = HashMap::default();
         collect_entities_by_key(wrapper, &ui_id, &elements, &children_q, &mut existing);
-        let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::new();
+        let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::default();
         flatten_defs_by_runtime_key(&old_eval, &mut old_defs);
         let mut used: HashSet<Entity> = HashSet::new();
         let content_key = old_eval.runtime_key.clone().unwrap_or_default();
@@ -2143,10 +2143,10 @@ mod tests {
     #[test]
     fn reused_node_layout_attr_resolution_changes_for_width() {
         // zj1 guard: style resolution reflects changed layout attrs; reconcile reapplies Node.
-        let mut old_attrs = parse::Attrs::new();
+        let mut old_attrs = parse::Attrs::default();
         old_attrs.insert("width".into(), "10".into());
         old_attrs.insert("height".into(), "12".into());
-        let mut new_attrs = parse::Attrs::new();
+        let mut new_attrs = parse::Attrs::default();
         new_attrs.insert("width".into(), "20".into());
         new_attrs.insert("height".into(), "12".into());
         let mut warnings = Vec::new();

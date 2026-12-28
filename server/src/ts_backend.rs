@@ -36,7 +36,8 @@
 //! is logged with the mod name and the mod keeps running on the next call —
 //! one buggy mod never takes the server down.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use rustc_hash::FxHashMap as HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -229,7 +230,7 @@ thread_local! {
     /// Keyed by type name (e.g. `"ChunkWorld"`). Pointers are valid only for
     /// the duration of `ts_tick_system`.
     static TS_RESOURCES: std::cell::RefCell<HashMap<String, ResourceSlot>> =
-        std::cell::RefCell::new(HashMap::new());
+        std::cell::RefCell::new(HashMap::default());
     /// JSON block names list (creative catalog source), initialized once.
     static TS_BLOCK_NAMES_JSON: std::cell::RefCell<Arc<String>> =
         std::cell::RefCell::new(Arc::new("[]".to_owned()));
@@ -247,16 +248,16 @@ thread_local! {
     > = const { std::cell::RefCell::new(None) };
     /// Per-player inventory snapshots as JSON, installed per tick.
     static TS_INV_SNAPSHOTS: std::cell::RefCell<Arc<HashMap<String, String>>> =
-        std::cell::RefCell::new(Arc::new(HashMap::new()));
+        std::cell::RefCell::new(Arc::new(HashMap::default()));
     /// Per-player generic inventory data for mod composition, installed per tick.
     static TS_INV_DATA: std::cell::RefCell<Arc<HashMap<String, TsInvData>>> =
-        std::cell::RefCell::new(Arc::new(HashMap::new()));
+        std::cell::RefCell::new(Arc::new(HashMap::default()));
     /// Per-player generic container snapshots as JSON, keyed by "player\0container_id".
     static TS_CONTAINER_SNAPSHOTS: std::cell::RefCell<Arc<HashMap<String, String>>> =
-        std::cell::RefCell::new(Arc::new(HashMap::new()));
+        std::cell::RefCell::new(Arc::new(HashMap::default()));
     /// Per-player open UI screen ids, installed per tick.
     static TS_UI_OPEN: std::cell::RefCell<Arc<HashMap<String, Vec<String>>>> =
-        std::cell::RefCell::new(Arc::new(HashMap::new()));
+        std::cell::RefCell::new(Arc::new(HashMap::default()));
 }
 
 #[derive(Clone, Default)]
@@ -991,7 +992,7 @@ extern "C" fn host_component_access_id(name: i64) -> i64 {
 }
 
 fn build_component_registry(world: &mut World) -> HashMap<String, u64> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     if let Some(id) = world.component_id::<crate::Player>() {
         out.insert("Player".to_string(), id.index() as u64);
     }
@@ -1030,7 +1031,7 @@ struct QueryPackRegistry {
 
 impl QueryPackRegistry {
     fn engine_defaults() -> Self {
-        let mut by_name = HashMap::new();
+        let mut by_name = HashMap::default();
         let aliases: &[(&str, PackKind)] = &[
             ("Player", PackKind::PlayerId),
             ("player", PackKind::PlayerId),
@@ -2594,8 +2595,8 @@ impl TsRuntime {
             outbox: Arc::new(Mutex::new(Vec::new())),
             host_snapshot: TsHostSnapshot::default(),
             mods: Vec::new(),
-            stamps: HashMap::new(),
-            failures: HashMap::new(),
+            stamps: HashMap::default(),
+            failures: HashMap::default(),
             root: root.into(),
         }
     }
@@ -2647,9 +2648,9 @@ impl TsRuntime {
         for error in crate::mod_manifest::check_dependencies(&manifests) {
             bevy_log::warn!("[ts mod] {error}");
         }
-        let mut next_stamps = HashMap::new();
+        let mut next_stamps = HashMap::default();
         let mut next_mods = Vec::new();
-        let mut failures = HashMap::new();
+        let mut failures = HashMap::default();
 
         for path in sources {
             let Ok(stamp) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
@@ -3331,7 +3332,7 @@ pub fn ts_reload_system(world: &mut World) {
 
 /// Snapshot of every connected player's position for this tick.
 fn player_positions(world: &mut World) -> HashMap<String, (f32, f32, f32)> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let mut query = world.query::<(&crate::Player, &PlayerPosition)>();
     for (player, pos) in query.iter(world) {
         out.insert(format!("{}", player.0), (pos.0.x, pos.0.y, pos.0.z));
@@ -3373,9 +3374,9 @@ pub fn ts_tick_system(world: &mut World) {
         TS_BLOCK_CATALOG.with(|v| *v.borrow_mut() = Arc::new(block_catalog));
         TS_BLOCK_CATALOG_READY.with(|ready| ready.set(true));
     }
-    let mut inv_snapshots: HashMap<String, String> = HashMap::new();
-    let mut inv_data: HashMap<String, TsInvData> = HashMap::new();
-    let mut container_snapshots: HashMap<String, String> = HashMap::new();
+    let mut inv_snapshots: HashMap<String, String> = HashMap::default();
+    let mut inv_data: HashMap<String, TsInvData> = HashMap::default();
+    let mut container_snapshots: HashMap<String, String> = HashMap::default();
     {
         let mut q = world.query::<(&crate::Player, &crate::Inventory)>();
         let blocks = world.get_resource::<crate::blocks::ServerBlocks>();
@@ -3398,7 +3399,7 @@ pub fn ts_tick_system(world: &mut World) {
     TS_INV_SNAPSHOTS.with(|v| *v.borrow_mut() = Arc::clone(&inv_snapshots));
     TS_INV_DATA.with(|v| *v.borrow_mut() = Arc::clone(&inv_data));
     TS_CONTAINER_SNAPSHOTS.with(|v| *v.borrow_mut() = Arc::clone(&container_snapshots));
-    let mut ui_open: HashMap<String, Vec<String>> = HashMap::new();
+    let mut ui_open: HashMap<String, Vec<String>> = HashMap::default();
     if let (Some(ui), Some(player_map)) = (
         world.get_resource::<crate::ui_state::UiStateStore>(),
         world.get_resource::<crate::PlayerMap>(),
@@ -3442,7 +3443,7 @@ pub fn ts_tick_system(world: &mut World) {
     .install();
 
     // Phase-2: install Res/Mut resource slots for the tick.
-    let mut res_slots = HashMap::new();
+    let mut res_slots = HashMap::default();
     if let Some(chunks) = world.get_resource::<ChunkWorld>() {
         res_slots.insert(
             "ChunkWorld".into(),
@@ -3813,7 +3814,7 @@ mod tests {
     }
 
     fn positions() -> HashMap<String, (f32, f32, f32)> {
-        HashMap::from([("1".to_owned(), (1.0f32, 2.0f32, 3.0f32))])
+        [("1".to_owned(), (1.0f32, 2.0f32, 3.0f32))].into_iter().collect()
     }
 
     /// Compile a Rust fixture with `rustc -g` and export `Row` through
@@ -3979,7 +3980,7 @@ mod tests {
         let mut runtime = TsRuntime::with_root(dir.clone());
         runtime.reload_with_registry(Some(&registry));
         assert_eq!(runtime.mods.len(), 1);
-        runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+        runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         assert_eq!(world.get::<SchemaFixture>(entity).unwrap().amount, 3.5);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4125,7 +4126,7 @@ mod tests {
         assert_eq!(runtime.mods.len(), 1);
         assert_eq!(runtime.mods[0].systems.len(), 1);
 
-        runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+        runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         let first_value = world.get::<QueryFixture>(first).unwrap();
         assert_eq!(first_value.amount, 3.5);
         assert_eq!(first_value.entity_bits, first.to_bits());
@@ -4151,7 +4152,7 @@ mod tests {
                 ExtraMarker,
             ))
             .id();
-        runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+        runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         let first_value = world.get::<QueryFixture>(first).unwrap();
         let second_value = world.get::<QueryFixture>(second).unwrap();
         let third_value = world.get::<QueryFixture>(third).unwrap();
@@ -4161,7 +4162,7 @@ mod tests {
         assert_eq!(third_value.entity_bits, third.to_bits());
         assert_eq!(world.resource::<RuntimeConfig>().calls, 2);
         world.remove_resource::<RuntimeConfig>();
-        runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+        runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         assert_eq!(world.get::<QueryFixture>(first).unwrap().amount, 6.5);
         world.insert_resource(RuntimeConfig { calls: 2 });
         let old_layout_hash = runtime.mods[0].layout_hash;
@@ -4191,7 +4192,7 @@ mod tests {
             "a rejected mod keeps its last-good build"
         );
         assert_eq!(runtime.mods[0].layout_hash, old_layout_hash);
-        runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+        runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         assert_eq!(world.get::<QueryFixture>(first).unwrap().amount, 9.5);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4294,7 +4295,7 @@ mod tests {
         runtime.reload_with_registry(Some(&registry));
         assert_eq!(runtime.mods.len(), 2);
 
-        runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+        runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         assert_eq!(world.resource::<RuntimeConfig>().seen, 0);
         let values: Vec<_> = world
             .query::<&SpawnFixture>()
@@ -4310,7 +4311,7 @@ mod tests {
             1
         );
 
-        runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+        runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         assert_eq!(world.resource::<RuntimeConfig>().seen, 1);
         assert_eq!(
             world
@@ -4324,7 +4325,7 @@ mod tests {
 
     #[test]
     fn legacy_position_writeback_does_not_replay_unchanged_snapshot_rows() {
-        let snapshot = HashMap::from([("7".to_owned(), (1.0, 2.0, 3.0))]);
+        let snapshot: HashMap<String, (f32, f32, f32)> = [("7".to_owned(), (1.0, 2.0, 3.0))].into_iter().collect();
         let mut world = World::new();
         let entity = world
             .spawn((
@@ -4386,7 +4387,7 @@ mod tests {
             world: std::ptr::null(),
             bevy_world: std::ptr::null(),
             rows: RowsView::default(),
-            components: HashMap::new(),
+            components: HashMap::default(),
             packers: QueryPackRegistry::engine_defaults(),
         }
         .install();
@@ -4506,7 +4507,7 @@ mod tests {
             world: std::ptr::null(),
             bevy_world: std::ptr::null(),
             rows: RowsView::default(),
-            components: HashMap::new(),
+            components: HashMap::default(),
             packers: QueryPackRegistry::engine_defaults(),
         }
         .install();
@@ -4556,7 +4557,7 @@ mod tests {
             world: std::ptr::null(),
             bevy_world: std::ptr::null(),
             rows: RowsView::default(),
-            components: HashMap::new(),
+            components: HashMap::default(),
             packers: QueryPackRegistry::engine_defaults(),
         }
         .install();
@@ -4593,7 +4594,7 @@ mod tests {
             world: std::ptr::null(),
             bevy_world: std::ptr::null(),
             rows: RowsView::default(),
-            components: HashMap::new(),
+            components: HashMap::default(),
             packers: QueryPackRegistry::engine_defaults(),
         }
         .install();
@@ -4658,7 +4659,7 @@ mod tests {
             world: std::ptr::null(),
             bevy_world: std::ptr::null(),
             rows: RowsView::default(),
-            components: HashMap::new(),
+            components: HashMap::default(),
             packers: QueryPackRegistry::engine_defaults(),
         }
         .install();
@@ -4692,7 +4693,7 @@ mod tests {
             world: std::ptr::null(),
             bevy_world: std::ptr::null(),
             rows: RowsView::default(),
-            components: HashMap::new(),
+            components: HashMap::default(),
             packers: QueryPackRegistry::engine_defaults(),
         }
         .install();
@@ -4738,7 +4739,7 @@ mod tests {
             world: std::ptr::null(),
             bevy_world: std::ptr::null(),
             rows: RowsView::default(),
-            components: HashMap::new(),
+            components: HashMap::default(),
             packers: QueryPackRegistry::engine_defaults(),
         }
         .install();
@@ -5074,7 +5075,7 @@ mod showcase_embers_test {
 
         const TICKS: usize = 5;
         for _ in 0..TICKS {
-            runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+            runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         }
 
         // Resource accounting: five ticks, exactly `spawn_cap` children.
@@ -5188,7 +5189,7 @@ mod showcase_orbit_test {
 
         // 60 ticks = three full laps of the 6°/tick orbit.
         for _ in 0..60 {
-            runtime.tick_ecs(&HashMap::new(), std::ptr::null(), &[], &mut world);
+            runtime.tick_ecs(&HashMap::default(), std::ptr::null(), &[], &mut world);
         }
 
         let mut seen: Vec<(f32, f32, f32)> = world

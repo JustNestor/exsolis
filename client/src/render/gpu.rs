@@ -1,13 +1,14 @@
 //! Vulkan resources, the task-graph draw, and buffer uploads.
 
 use std::{
-    collections::HashMap,
+    
     mem::{align_of, size_of},
     num::NonZero,
     sync::{Arc, Mutex, RwLock},
 };
 
 use bevy_ecs::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
 use bevy_time::Time;
 use bevy_transform::prelude::Transform;
 use bevy_window::{PrimaryWindow, Window};
@@ -1124,7 +1125,7 @@ pub(super) fn setup_renderer(
     let shared = Arc::new(RwLock::new(RenderStateShared {
         pipeline: None,
         ui_pipeline: None,
-        allocations: HashMap::new(),
+        allocations: HashMap::default(),
         effects_gpu: None,
         gltf_pipeline: None,
         gltf_pipeline_nocull: None,

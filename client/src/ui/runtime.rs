@@ -78,10 +78,10 @@ impl ScreenRuntime {
             version: 0,
             eval_root: None,
             root_entity: None,
-            entities: HashMap::new(),
-            vfor_cache: HashMap::new(),
-            virtual_window_hints: HashMap::new(),
-            dep_index: HashMap::new(),
+            entities: HashMap::default(),
+            vfor_cache: HashMap::default(),
+            virtual_window_hints: HashMap::default(),
+            dep_index: HashMap::default(),
             dep_index_ready: false,
             last_eval_stats: EvalStats::default(),
             last_eval_full: true,
@@ -329,7 +329,7 @@ impl ScreenRuntime {
             root: &self.state,
             locals: Vec::new(),
         };
-        let mut next_cache = HashMap::new();
+        let mut next_cache = HashMap::default();
         let mut stats = EvalStats::default();
         let nodes = eval_node(
             &self.template,
@@ -834,7 +834,7 @@ fn eval_one(
 ) -> Result<WidgetDef, String> {
     let mut keys: Vec<_> = node.attrs.keys().cloned().collect();
     keys.sort();
-    let mut out_attrs = super::parse::Attrs::new();
+    let mut out_attrs = super::parse::Attrs::default();
     for k in keys {
         if let Some(v) = node.attrs.get(&k) {
             out_attrs.insert(k, interpolate(v, ctx));
@@ -1975,7 +1975,7 @@ fn get_path_mut<'a>(root: &'a mut UiValue, path: &str) -> Option<&'a mut UiValue
 }
 
 pub fn flatten_by_element_id(root: &WidgetDef) -> HashMap<String, WidgetDef> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     walk_flat(root, "0", &mut out);
     out
 }

@@ -1,11 +1,12 @@
 use std::{
-    collections::HashMap,
+    
     net::{SocketAddr, UdpSocket},
     ops::{Deref, DerefMut},
     time::{Duration, SystemTime},
 };
 
 use bevy_app::{ScheduleRunnerPlugin, prelude::*};
+use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::prelude::*;
 use bevy_internal::MinimalPlugins;
 use bevy_log::{LogPlugin, prelude::*};

@@ -20,6 +20,7 @@
 //! mods/scripts.
 
 use bevy_app::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
 
@@ -112,7 +113,7 @@ pub struct UiResyncRequested {
 #[derive(Resource, Default)]
 pub struct OpenScreens {
     /// player_id -> set of ui_ids currently shown to them.
-    open: std::collections::HashMap<PlayerId, std::collections::HashSet<String>>,
+    open: HashMap<PlayerId, std::collections::HashSet<String>>,
 }
 
 impl OpenScreens {

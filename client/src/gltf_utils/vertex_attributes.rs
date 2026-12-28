@@ -4,7 +4,7 @@
 //! scalar/vec2/vec3/vec4) and converts them to the engine's vertex format.
 //! This fixes the "mesh explosion" bugs caused by incorrect index/vertex handling.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use gltf::{
     accessor::{DataType, Dimensions},

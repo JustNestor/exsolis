@@ -1,6 +1,6 @@
 use bevy_ecs::prelude::*;
 use exsolis_common::ChunkCoord;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// Coord -> entity lookup. Needed so meshing can find the (up to 6, since
 /// chunks are cubic now and neighbours exist above/below too, not just

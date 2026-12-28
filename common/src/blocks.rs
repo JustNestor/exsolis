@@ -7,7 +7,7 @@
 //! ids agree without a sync message (a registry-sync message comes later
 //! with mod-defined blocks).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -128,7 +128,7 @@ impl BlockRegistry {
     pub fn new() -> Self {
         let mut r = Self {
             defs: Vec::new(),
-            by_name: HashMap::new(),
+            by_name: HashMap::default(),
         };
         r.register("exsolis:air", false, true, false);
         r
@@ -384,7 +384,7 @@ impl Default for BlockRegistry {
 /// Shared by the client icon scan and the server item scan (same rule =>
 /// same ids).
 pub fn mc_item_template(stem: &str) -> bool {
-    if matches!(stem, "handheld" | "generated") {
+    if matches!(stem, "handheld" | "generated" | "handheld_mace" | "handheld_rod") {
         return true;
     }
     if stem.starts_with("template_") || stem.ends_with("_in_hand") {
@@ -675,7 +675,7 @@ impl BlockAnimCatalog {
     pub fn from_json(text: &str) -> Result<Self, String> {
         let doc: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("parse block anims: {e}"))?;
-        let mut sets = HashMap::new();
+        let mut sets = HashMap::default();
         let Some(obj) = doc.as_object() else {
             return Err("block anims: top level must be an object".to_string());
         };
@@ -691,7 +691,7 @@ impl BlockAnimCatalog {
                     }
                 }
             }
-            let mut clips = HashMap::new();
+            let mut clips = HashMap::default();
             if let Some(clips_obj) = set.get("clips").and_then(|v| v.as_object()) {
                 for (state, clip) in clips_obj {
                     let Some(clip) = clip.as_object() else {

@@ -8,7 +8,7 @@
 //! are culled; quads whose texture file is missing are skipped.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 
 thread_local! {
@@ -16,7 +16,7 @@ thread_local! {
     /// per-call cache only dedups within one icon). Keyed by
     /// `"<pack_dir>|<texture key>"`; cleared wholesale past the cap.
     static PREVIEW_TEXTURE_CACHE: RefCell<HashMap<String, (u32, u32, Vec<u8>)>> =
-        RefCell::new(HashMap::new());
+        RefCell::new(HashMap::default());
 }
 
 use bevy_log::debug;
@@ -118,7 +118,7 @@ pub fn decode_block(
     }
     // Cache decoded PNGs for the duration of this call; a cube reuses one
     // texture across all six faces.
-    let mut tex_cache: HashMap<String, (u32, u32, Vec<u8>)> = HashMap::new();
+    let mut tex_cache: HashMap<String, (u32, u32, Vec<u8>)> = HashMap::default();
     let mut missing_logged = false;
 
     // Project every kept corner so the whole model fits the 48x48 box.
@@ -454,7 +454,7 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (format!("minecraft:{k}"), v))
             .collect();
-        let img = decode_block("minecraft:stone", &baked, &pack_dir, &HashMap::new())
+        let img = decode_block("minecraft:stone", &baked, &pack_dir, &HashMap::default())
             .expect("stone previews");
         assert_eq!((img.width, img.height), (PREVIEW_SIZE, PREVIEW_SIZE));
         let opaque = img.rgba.chunks_exact(4).filter(|p| p[3] > 0).count();

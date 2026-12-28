@@ -21,6 +21,7 @@
 //! to the joint count (62) and not the node count (1908).
 
 use bevy_ecs::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
 use bevy_log::{debug, warn};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
@@ -402,7 +403,7 @@ pub struct Skeleton {
     /// table in [`Transition::between`] is gameplay-shaped and cannot express
     /// every authored block cross-fade, so block animations (doors, pistons,
     /// ...) can name their own transition per clip pair here.
-    pub overrides: std::collections::HashMap<(u32, u32), Transition>,
+    pub overrides: HashMap<(u32, u32), Transition>,
 }
 
 /// Structural facts about one clip, used to infer its [`ClipRole`].
@@ -907,8 +908,8 @@ impl Skeleton {
 /// The manifest is **authoritative**. Without an entry, roles come from
 /// [`classify_clip`], which reads joint-name prefixes and would misfire on a
 /// re-export that renames bones.
-pub fn parse_manifest(text: &str) -> std::collections::HashMap<String, Vec<ClipRole>> {
-    let mut out = std::collections::HashMap::new();
+pub fn parse_manifest(text: &str) -> HashMap<String, Vec<ClipRole>> {
+    let mut out = HashMap::default();
     let mut current: Option<String> = None;
     for line in text.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -1495,7 +1496,7 @@ models/test.glb
             ],
             clips: Vec::new(),
             upper_body: vec![true, false, false],
-            overrides: std::collections::HashMap::new(),
+            overrides: HashMap::default(),
         };
         assert!(skeleton.is_upper_body(0), "head is upper body");
         assert!(!skeleton.is_upper_body(1), "thigh is lower body");
@@ -1525,14 +1526,14 @@ models/test.glb
                 },
             ],
             upper_body: vec![],
-            overrides: std::collections::HashMap::from([(
+            overrides: [(
                 (0, 1),
                 Transition {
                     duration: 0.9,
                     easing: Easing::Linear,
                     mask: Mask::Full,
                 },
-            )]),
+            )].into_iter().collect(),
         };
         assert_eq!(skeleton.clip_index_by_name("door_open"), Some(1));
         assert_eq!(skeleton.clip_index_by_name("door_closed"), Some(0));
@@ -1565,7 +1566,7 @@ models/test.glb
             ],
             clips: Vec::new(),
             upper_body: vec![true, false],
-            overrides: std::collections::HashMap::new(),
+            overrides: HashMap::default(),
         };
         // Incoming pose: head rotated, leg at rest.
         let mut locals = vec![
@@ -1612,7 +1613,7 @@ models/test.glb
             }],
             clips: Vec::new(),
             upper_body: vec![true],
-            overrides: std::collections::HashMap::new(),
+            overrides: HashMap::default(),
         };
         let mut locals = vec![Transform {
             rotation: Quat::from_rotation_y(1.0),

@@ -21,7 +21,7 @@
 //! and this pass skips AO, which is the only thing that would want
 //! corner/edge neighbours too).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use exsolis_common::{AIR_ID, BlockId, BlockRegistry};
 use glam::IVec3;
@@ -154,16 +154,35 @@ fn is_face_visible(
     x: i32,
     y: i32,
     z: i32,
+    dir: [i32; 3],
     this: BlockId,
     registry: &BlockRegistry,
+    baked: &HashMap<String, crate::loader::BakedModel>,
 ) -> bool {
     let neighbour = neighborhood.get_block(x, y, z);
-    // Was `!neighbour.is_solid()`. That treats glass and leaves as solid,
-    // which would cull the faces of whatever sits behind them and leave a
-    // see-through hole to the void once they have alpha textures. Use
-    // "transparent" instead; same-type neighbours (water/water,
-    // glass/glass) still get no internal face between them.
-    registry.is_transparent(neighbour) && neighbour != this
+    // Same-type neighbours (water/water, glass/glass) get no internal face.
+    if neighbour == this {
+        return false;
+    }
+    // Transparent neighbour never occludes (glass, leaves, fluids, plants...).
+    if registry.is_transparent(neighbour) {
+        return true;
+    }
+    // Registry says opaque; only cull when the neighbour's baked model
+    // actually has a cull face pointing back toward this block. Custom
+    // bbmodel / non-full minecraft models often have no cull faces and must
+    // not hide adjacent block faces.
+    let Some(def) = registry.def(neighbour) else {
+        return true;
+    };
+    let Some(model) = crate::loader::McAssets::model_for_baked(baked, &def.name) else {
+        return true;
+    };
+    if model.is_empty() {
+        return true;
+    }
+    let back = [-dir[0], -dir[1], -dir[2]];
+    !model.quads.iter().any(|q| q.cull == Some(back))
 }
 
 #[derive(Default)]
@@ -205,7 +224,7 @@ pub(crate) fn build_chunk_mesh(
     neighborhood: &ChunkNeighborhood,
     textures: &TextureManager,
     registry: &BlockRegistry,
-    baked: &std::collections::HashMap<String, crate::loader::BakedModel>,
+    baked: &HashMap<String, crate::loader::BakedModel>,
 ) -> ChunkMeshData {
     let mut mesh = ChunkMeshData::default();
     let chunk = &neighborhood.chunks[&IVec3::ZERO];
@@ -256,8 +275,10 @@ pub(crate) fn build_chunk_mesh(
                             ix + dir[0],
                             iy + dir[1],
                             iz + dir[2],
+                            dir,
                             block,
                             registry,
+                            baked,
                         ) {
                             continue;
                         }

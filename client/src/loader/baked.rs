@@ -6,7 +6,7 @@
 //! [`crate::mcmodel::McPack`] (latest-MC JSON) or the minimal OBJ loader
 //! in [`crate::obj`]. Future games add another pack, never mesher changes.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// How the GPU should draw a baked model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -14,7 +14,7 @@ pub use bbmodel::{BbAnimInfo, BbLoadReport, BbModel, BbTextureImage, load_bbmode
 pub use mcmodel::{AnimInfo, LoadReport, McPack};
 pub use obj::{ObjMesh, parse_mtl, parse_obj};
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;

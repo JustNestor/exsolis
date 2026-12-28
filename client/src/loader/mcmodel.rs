@@ -13,7 +13,7 @@
 //! - element-level `rotation`: model falls back to a textured cube;
 //! - non-default states bake the default variant (chunk storage is id-only).
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -104,7 +104,7 @@ impl McPack {
         let models_dir = base.join("models").join("block");
         let tex_dir = base.join("textures").join("block");
 
-        let mut blockstates = HashMap::new();
+        let mut blockstates = HashMap::default();
         let entries = std::fs::read_dir(&bs_dir)
             .map_err(|e| format!("blockstates not found at {}: {e}", bs_dir.display()))?;
         for entry in entries.flatten() {
@@ -124,7 +124,7 @@ impl McPack {
             blockstates.insert(name, json);
         }
 
-        let mut models = HashMap::new();
+        let mut models = HashMap::default();
         if let Ok(entries) = std::fs::read_dir(&models_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -147,8 +147,8 @@ impl McPack {
         }
 
         // Textures + .mcmeta animations.
-        let mut mcmeta = HashMap::new();
-        let mut texture_files = HashMap::new();
+        let mut mcmeta = HashMap::default();
+        let mut texture_files = HashMap::default();
         if let Ok(entries) = std::fs::read_dir(&tex_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -256,7 +256,7 @@ impl McPack {
     /// `textures/block/<stem>.png`. Templates (`mc_item_template`) resolve
     /// to nothing.
     pub fn item_icons(&self) -> HashMap<String, String> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         let dir = self
             .root
             .join("assets")
@@ -326,7 +326,9 @@ impl McPack {
             } else if let Some(key) = self.fallback_icon(stem) {
                 out.insert(format!("{}:{stem}", self.namespace), key);
             } else {
-                bevy_log::warn!(
+                // Entity-rendered / special items (chests, shield, heads, etc.)
+                // have no flat layer0 icon; skipping is expected.
+                bevy_log::debug!(
                     "McPack: skipping item icon `{}:{stem}` from {}: no resolvable layer0 texture or direct texture fallback",
                     self.namespace,
                     path.display()
@@ -341,11 +343,11 @@ impl McPack {
             return None;
         }
         let textures = json.get("textures")?;
-        if let Some(layer) = textures.get("layer0").and_then(|v| v.as_str()) {
+        if let Some(layer) = texture_ref(textures.get("layer0")?) {
             if layer.starts_with('#') {
                 return textures
                     .get(layer.trim_start_matches('#'))
-                    .and_then(|v| v.as_str())
+                    .and_then(texture_ref)
                     .map(|s| s.to_string());
             }
             return Some(layer.to_string());
@@ -384,7 +386,7 @@ impl McPack {
 
     /// Bake every known block in its default state, for startup pre-bake + logs.
     pub fn bake_all(&self) -> (HashMap<String, BakedModel>, LoadReport) {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         let mut report = LoadReport {
             blocks_total: self.blockstates.len(),
             animated_textures: self.mcmeta.len(),
@@ -536,7 +538,7 @@ impl McPack {
         // part behind a condition, so an empty result retries with an
         // all-conditions-true state (connected wall, grown bamboo).
         if let Some(parts) = bs.get("multipart").and_then(|v| v.as_array()) {
-            let empty = HashMap::new();
+            let empty = HashMap::default();
             if let Some(merged) = self.bake_multipart(block, parts, &empty, report) {
                 return Some(merged);
             }
@@ -571,7 +573,7 @@ impl McPack {
                 chain.iter().find_map(|d| {
                     d.get("textures")
                         .and_then(|t| t.get("particle"))
-                        .and_then(|p| p.as_str())
+                        .and_then(texture_ref)
                         .map(|s| s.to_string())
                 })
             })
@@ -581,7 +583,7 @@ impl McPack {
                         .get(block)
                         .and_then(|d| d.get("textures"))
                         .and_then(|tx| tx.get(k))
-                        .and_then(|v| v.as_str())
+                        .and_then(texture_ref)
                         .unwrap_or(&t)
                         .to_string()
                 });
@@ -646,7 +648,9 @@ impl McPack {
         let model_name = short_model_name(&model_ref.model, &self.namespace)?;
         let model = self.resolve_model(&model_name, report, block)?;
         if model.elements.is_empty() {
-            report.warn(format!("{block}: model has no elements"));
+            // Entity-rendered blocks (banners, chests, heads, etc.) legitimately
+            // have no elements; the caller falls back to a stub/none.
+            bevy_log::debug!("{block}: model has no elements");
             return None;
         }
         let mut quads = Vec::new();
@@ -717,13 +721,13 @@ impl McPack {
             return None;
         }
         // Merge parent-first so children override.
-        let mut textures: HashMap<String, String> = HashMap::new();
+        let mut textures: HashMap<String, String> = HashMap::default();
         let mut elements: Vec<ElementDef> = Vec::new();
         let mut ambient_occlusion = true;
         for doc in chain.iter().rev() {
             if let Some(vars) = doc.get("textures").and_then(|t| t.as_object()) {
                 for (k, v) in vars {
-                    if let Some(s) = v.as_str() {
+                    if let Some(s) = texture_ref(v) {
                         if s.starts_with('#') {
                             let key = s.trim_start_matches('#');
                             if let Some(resolved) = textures.get(key).cloned() {
@@ -853,7 +857,7 @@ fn multipart_matches(cond: &Value, state: &HashMap<String, String>) -> bool {
 /// Build an all-conditions-true state: first mentioned value per property.
 /// Used as the default-bake retry so walls/bamboo get a representative mesh.
 fn representative_state(parts: &[Value]) -> HashMap<String, String> {
-    let mut state = HashMap::new();
+    let mut state = HashMap::default();
     for part in parts {
         collect_conditions(part.get("when"), &mut state);
     }
@@ -906,6 +910,21 @@ fn short_model_name(model: &str, namespace: &str) -> Option<String> {
         }
     }
     Some(short.to_string())
+}
+
+/// Extract a texture reference from a model `textures` value.
+///
+/// Minecraft 1.21.4+ may encode a texture as an object like
+/// `{"sprite":"minecraft:block/glass","force_translucent":true}` instead of a
+/// plain string. Return the sprite/reference string in either case.
+fn texture_ref(value: &Value) -> Option<&str> {
+    if let Some(s) = value.as_str() {
+        return Some(s);
+    }
+    value
+        .as_object()
+        .and_then(|o| o.get("sprite"))
+        .and_then(|v| v.as_str())
 }
 
 fn normalize_texture_key(raw: &str, namespace: &str) -> String {
@@ -1061,7 +1080,7 @@ fn parse_element(v: &Value) -> Option<ElementDef> {
     let from = v.get("from")?.as_array()?;
     let to = v.get("to")?.as_array()?;
     let num = |a: &[Value], i: usize| a.get(i).and_then(|n| n.as_f64()).unwrap_or(0.0) as f32;
-    let mut faces = HashMap::new();
+    let mut faces = HashMap::default();
     if let Some(fm) = v.get("faces").and_then(|f| f.as_object()) {
         for (name, f) in fm {
             let uv = f.get("uv").and_then(|u| u.as_array()).map(|a| {
@@ -1144,7 +1163,7 @@ mod tests {
             return;
         }
         let pack = McPack::load(&root, "minecraft").expect("pack loads");
-        let model = pack.bake("stone", &HashMap::new()).expect("stone bakes");
+        let model = pack.bake("stone", &HashMap::default()).expect("stone bakes");
         assert_eq!(model.quads.len(), 6);
         assert_eq!(model.render_type, RenderType::Opaque);
         for q in &model.quads {
@@ -1164,11 +1183,11 @@ mod tests {
         }
         let pack = McPack::load(&root, "minecraft").expect("pack loads");
         let stairs = pack
-            .bake("oak_stairs", &HashMap::new())
+            .bake("oak_stairs", &HashMap::default())
             .expect("stairs bake");
         assert!(!stairs.quads.is_empty());
         let fence = pack
-            .bake("oak_fence", &HashMap::new())
+            .bake("oak_fence", &HashMap::default())
             .expect("fence bakes");
         assert!(!fence.quads.is_empty());
     }
@@ -1185,14 +1204,14 @@ mod tests {
         let bottom = pack
             .bake_with_state(
                 "oak_door",
-                &HashMap::from([("half".to_string(), "lower".to_string())]),
+                &[("half".to_string(), "lower".to_string())].into_iter().collect(),
                 &mut report,
             )
             .expect("door bottom bakes");
         let top = pack
             .bake_with_state(
                 "oak_door",
-                &HashMap::from([("half".to_string(), "upper".to_string())]),
+                &[("half".to_string(), "upper".to_string())].into_iter().collect(),
                 &mut report,
             )
             .expect("door top bakes");

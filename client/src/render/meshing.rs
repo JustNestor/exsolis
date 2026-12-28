@@ -1,6 +1,6 @@
 //! Async 3-stage chunk meshing: invalidate → queue → poll → budgeted upload.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use bevy_ecs::prelude::*;
 
@@ -194,7 +194,7 @@ pub(super) fn queue_chunk_meshing(
     let pool = AsyncComputeTaskPool::get();
 
     for (entity, chunk) in needs_mesh.iter().take(MAX_MESH_TASKS_STARTED_PER_FRAME) {
-        let mut neighbor_chunks = HashMap::with_capacity(7);
+        let mut neighbor_chunks = HashMap::with_capacity_and_hasher(7, Default::default());
         neighbor_chunks.insert(IVec3::ZERO, chunk.clone());
         let mut seen_mask = 0u8;
         for (i, dir) in NEIGHBOR_DIRS.into_iter().enumerate() {
