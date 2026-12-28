@@ -2642,7 +2642,7 @@ impl TsRuntime {
                 Err(diags) => {
                     error!("[ts mod] {} failed to compile:", path.display());
                     for d in &diags {
-                        error!("{d:?}");
+                        debug!("{d:?}");
                     }
                     // Remember the attempt so the next tick does not repeat it.
                     failures.insert(path.clone(), stamp);
