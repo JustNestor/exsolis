@@ -1289,12 +1289,42 @@ fn splice_eval_subtree(
         }
         None => {
             // No existing evaluated nodes (e.g. previous v-if false / empty v-for).
-            // Insertion position is ambiguous without full structural context; fall
-            // back to full eval for correctness. Empty->empty is harmless.
             if replacement.is_empty() {
                 return true;
             }
-            false
+            // Try to insert at the position implied by template sibling order.
+            let target_child = template_path
+                .rsplit_once('/')
+                .and_then(|(_, tail)| tail.split('[').next())
+                .and_then(|n| n.parse::<usize>().ok());
+            let Some(target_child) = target_child else {
+                return false;
+            };
+            let mut insert_at = parent.children.len();
+            for (i, child) in parent.children.iter().enumerate() {
+                let Some(rk) = child.runtime_key.as_deref() else {
+                    continue;
+                };
+                let Some((pfx, suffix)) = rk.rsplit_once('/') else {
+                    continue;
+                };
+                if pfx != parent_path {
+                    continue;
+                }
+                let sib = suffix
+                    .split('[')
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok());
+                let Some(sib) = sib else {
+                    continue;
+                };
+                if sib > target_child {
+                    insert_at = i;
+                    break;
+                }
+            }
+            parent.children.splice(insert_at..insert_at, replacement);
+            true
         }
     }
 }

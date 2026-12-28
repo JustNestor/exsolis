@@ -1113,12 +1113,19 @@ fn remount_screen(
     // Remount replaces the live tree; do not cache the broken/old instance.
     ui.despawn_active(commands, ui_id);
     ui.evict_cache_entry(commands, ui_id);
+    // Spawned scroll containers start at offset 0; drop stale virtual-window hints
+    // so the rebuilt tree matches the actual scroll position.
+    rt.virtual_window_hints.clear();
+    let eval = match rt.evaluate() {
+        Ok(r) => r,
+        Err(_) => new_eval,
+    };
     let parsed = parse::ParsedUi {
-        root: new_eval.clone(),
+        root: eval.clone(),
         warnings: Vec::new(),
     };
     let root = spawn::spawn_ui(commands, ui_id, &parsed);
-    rt.eval_root = Some(new_eval);
+    rt.eval_root = Some(eval);
     rt.root_entity = Some(root);
     ui.roots.insert(ui_id.to_owned(), root);
     ui.runtimes.insert(ui_id.to_owned(), rt);
