@@ -2779,36 +2779,23 @@ impl TsRuntime {
             // buffer the caller owns, not a copy.
             set_rows_view(rows);
             for m in &self.mods {
-                let Some(entry) = m.compiled.entry("on_tick") else {
-                    continue;
-                };
-                if entry.params.iter().any(is_ecs_system_param) {
-                    continue;
-                }
-                if entry.ret != Ty::Void || !entry.params.is_empty() {
-                    warn!(
-                        "[ts mod] {} exported `on_tick` with the wrong shape",
-                        m.name
-                    );
-                    continue;
-                }
-
-                // Region ids are per module (every mod has its own runtime), so
-                // the same row buffer is registered under each module's id and
-                // that id is what the pull API hands out for this mod.
-                set_rows_region(m.compiled.register_region(
-                    "players",
-                    rows.as_ptr() as *mut u8,
-                    rows.len() * std::mem::size_of::<PlayerRow>(),
-                ));
-
                 if let Some(entry) = m.compiled.entry("on_tick") {
-                    if entry.ret != Ty::Void || !entry.params.is_empty() {
+                    if entry.params.iter().any(is_ecs_system_param) {
+                        // ECS-shaped on_tick is invoked by tick_ecs.
+                    } else if entry.ret != Ty::Void || !entry.params.is_empty() {
                         warn!(
                             "[ts mod] {} exported `on_tick` with the wrong shape",
                             m.name
                         );
                     } else {
+                        // Region ids are per module (every mod has its own runtime), so
+                        // the same row buffer is registered under each module's id and
+                        // that id is what the pull API hands out for this mod.
+                        set_rows_region(m.compiled.register_region(
+                            "players",
+                            rows.as_ptr() as *mut u8,
+                            rows.len() * std::mem::size_of::<PlayerRow>(),
+                        ));
                         run_guarded(m, "on_tick", |compiled| unsafe {
                             compiled.call_void("on_tick", &[])
                         });
