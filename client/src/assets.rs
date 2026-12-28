@@ -1003,30 +1003,7 @@ fn read_blob_manifest(path: &Path) -> Result<BlobManifest, String> {
         return Err("asset cache does not exist".into());
     }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    if let Ok(manifest) = serde_json::from_slice::<BlobManifest>(&bytes) {
-        if manifest.version == 2 || !manifest.entries.is_empty() {
-            return Ok(manifest);
-        }
-    }
-    // Fallback: legacy format was HashMap<String, u64> (path -> checksum).
-    let legacy: HashMap<String, u64> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    Ok(BlobManifest {
-        version: 1,
-        entries: legacy
-            .into_iter()
-            .map(|(path, checksum)| {
-                (
-                    path,
-                    BlobManifestEntry {
-                        checksum,
-                        extracted_size: 0,
-                        extracted_mtime_secs: 0,
-                        extracted_mtime_nanos: 0,
-                    },
-                )
-            })
-            .collect(),
-    })
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 fn write_blob_manifest(path: &Path, manifest: &BlobManifest) -> Result<(), String> {
