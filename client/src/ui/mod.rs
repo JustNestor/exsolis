@@ -1029,6 +1029,14 @@ fn realize_node(
                                 inherited_font_size: inherited.font_size,
                                 generation,
                             });
+                        } else {
+                            // Full reconcile can leave materialized virtual rows missing while
+                            // UiVirtualWindowState still matches the desired window. Force a
+                            // rematerialize pass; sync_virtual_list_windows will rebuild rows.
+                            commands.entity(entity).insert(spawn::UiVirtualWindowState {
+                                generation: u64::MAX,
+                                ..Default::default()
+                            });
                         }
                         // Keep existing windowed children/spacers/scrollbars; sync system updates window.
                         collect_subtree(entity, children_q, used);

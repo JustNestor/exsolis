@@ -1,6 +1,8 @@
 /target
-log*
-/exsolis*.log*
+*.log
+*.log.*
+/logs/*
+!/logs/.gitkeep
 temp
 tools
 

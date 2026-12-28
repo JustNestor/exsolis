@@ -380,24 +380,51 @@ pub fn sync_virtual_list_windows(
             generation: vchildren.generation,
         };
         if *state == desired {
-            // Keep spacer heights accurate even when range unchanged.
+            let mut item_count = 0usize;
+            let mut top_spacer_seen = false;
+            let mut bottom_spacer_seen = false;
             if let Some(children) = children {
-                let top_h = (start as f32) * virt.item_height;
-                let bottom_h = ((total.saturating_sub(end)) as f32) * virt.item_height;
                 for child in children.iter() {
-                    if let Ok((spacer, _, _)) = child_meta.get(child) {
+                    if let Ok((spacer, _, item)) = child_meta.get(child) {
+                        if item.is_some() {
+                            item_count += 1;
+                        }
                         if let Some(spacer) = spacer {
-                            let h = Val::Px(if spacer.top { top_h } else { bottom_h }.max(0.0));
-                            if let Ok(mut node) = spacer_nodes.get_mut(child) {
-                                if node.height != h {
-                                    node.height = h;
-                                }
+                            if spacer.top {
+                                top_spacer_seen = true;
+                            } else {
+                                bottom_spacer_seen = true;
                             }
                         }
                     }
                 }
             }
-            continue;
+            let missing_materialized = item_count != vchildren.defs.len()
+                || !top_spacer_seen
+                || !bottom_spacer_seen;
+            if !missing_materialized {
+                // Keep spacer heights accurate even when range unchanged.
+                if let Some(children) = children {
+                    let top_h = (start as f32) * virt.item_height;
+                    let bottom_h = ((total.saturating_sub(end)) as f32) * virt.item_height;
+                    for child in children.iter() {
+                        if let Ok((spacer, _, _)) = child_meta.get(child) {
+                            if let Some(spacer) = spacer {
+                                let h =
+                                    Val::Px(if spacer.top { top_h } else { bottom_h }.max(0.0));
+                                if let Ok(mut node) = spacer_nodes.get_mut(child) {
+                                    if node.height != h {
+                                        node.height = h;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            // State says "up to date" but materialized rows/spacers are missing
+            // (can happen after reconcile paths that preserve state). Rebuild below.
         }
 
         // Remove previous virtualized content (spacers + virtual items), keep scrollbars.

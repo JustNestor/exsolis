@@ -78,10 +78,9 @@ pub fn connection_config() -> ConnectionConfig {
 
 use tracing_subscriber::prelude::*;
 
-/// File log sink (in addition to stdout): previous `exsolis.log` is renamed
-/// aside at startup (`<path>.<epoch-secs>`, suffixed on collision) — plain
-/// rename, no compression/archiving. `EXSOLIS_LOG_FILE` overrides the path;
-/// `off` disables file logging.
+/// File log sink (in addition to stdout): written to `logs/` with a
+/// timestamped name so each run gets its own file. `EXSOLIS_LOG_FILE`
+/// overrides the path; `off` disables file logging.
 fn log_file_layer(_app: &mut App) -> Option<bevy_log::BoxedLayer> {
     #[cfg(feature = "tracy")]
     {
@@ -92,41 +91,36 @@ fn log_file_layer(_app: &mut App) -> Option<bevy_log::BoxedLayer> {
         let path = match std::env::var("EXSOLIS_LOG_FILE") {
             Ok(v) if v == "off" => return None,
             Ok(v) => std::path::PathBuf::from(v),
-            Err(_) => std::path::PathBuf::from("exsolis.log"),
+            Err(_) => {
+                let dir = std::path::PathBuf::from("logs");
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    eprintln!("warning: cannot create log dir {}: {e}", dir.display());
+                    return None;
+                }
+                dir.join(format!(
+                    "exsolis-client_{}.log",
+                    exsolis_common::log_timestamp_slug()
+                ))
+            }
         };
-        rotate_log_file(&path);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .inspect_err(|e| eprintln!("warning: cannot open log file {}: {e}", path.display()))
             .ok()?;
+        eprintln!("logging to {}", path.display());
         let writer = LogFileWriter(std::sync::Arc::new(std::sync::Mutex::new(file)));
         Some(Box::new(
             tracing_subscriber::fmt::layer()
                 .with_writer(writer)
                 .with_ansi(false),
         ))
-    }
-}
-
-fn rotate_log_file(path: &std::path::Path) {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return;
-    };
-    if meta.len() == 0 {
-        return;
-    }
-    let secs = exsolis_common::epoch_ms() / 1000;
-    let mut candidate = std::path::PathBuf::from(format!("{}.{secs}", path.display()));
-    let mut n = 1;
-    while candidate.exists() {
-        candidate = std::path::PathBuf::from(format!("{}.{secs}.{n}", path.display()));
-        n += 1;
-    }
-    match std::fs::rename(path, &candidate) {
-        Ok(()) => eprintln!("rotated previous log to {}", candidate.display()),
-        Err(e) => eprintln!("warning: cannot rotate log file {}: {e}", path.display()),
     }
 }
 
