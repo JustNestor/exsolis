@@ -2549,6 +2549,13 @@ extern "C" fn host_ui_is_open(player: i64, id: i64) -> bool {
 
 // ───────────────────────────── the runtime ─────────────────────────────
 
+/// Snapshot of one engine-message inbox record after TS systems ran.
+#[derive(Clone, Debug)]
+pub struct EngineMsgResult {
+    pub status: i32,
+    pub payload: Vec<u8>,
+}
+
 /// One compiled mod.
 struct TsMod {
     /// Display name (source path).
@@ -2558,6 +2565,11 @@ struct TsMod {
     layout_hash: u64,
     /// Custom-message payloads delivered for next dispatch (no same-pass loop).
     pending_messages: std::sync::Mutex<HashMap<String, Vec<Vec<u8>>>>,
+    /// Engine-owned message inboxes injected for the current frame (same-tick).
+    /// Drained by `invoke_update_systems` before system execution.
+    frame_engine_inboxes: std::sync::Mutex<HashMap<String, Vec<Vec<u8>>>>,
+    /// Engine-owned message results captured after system execution (same-tick).
+    frame_engine_results: std::sync::Mutex<HashMap<String, Vec<EngineMsgResult>>>,
 }
 
 /// All TS mods, with the same reload contract as the Lua runtime: a mod that
@@ -2606,6 +2618,37 @@ impl TsRuntime {
     /// The outbox, for the drain step of the tick system.
     pub fn outbox(&self) -> Arc<Mutex<Vec<ScriptRequest>>> {
         Arc::clone(&self.outbox)
+    }
+
+    /// Stage engine-owned message records for the current frame.
+    ///
+    /// These are injected into TS MessageReader inboxes during the next
+    /// `invoke_update_systems` pass and are NOT part of the custom
+    /// next-tick pending queue. Results are read back via
+    /// `take_engine_message_results`.
+    pub fn stage_engine_message_inbox(&self, name: &str, payloads: Vec<Vec<u8>>) {
+        for m in &self.mods {
+            m.frame_engine_inboxes
+                .lock()
+                .unwrap()
+                .insert(name.to_owned(), payloads.clone());
+        }
+    }
+
+    /// Take back engine-owned message results after TS systems have run.
+    /// Returns per-record (status, payload bytes) in inbox order.
+    pub fn take_engine_message_results(&self, name: &str) -> Vec<EngineMsgResult> {
+        for m in &self.mods {
+            if let Some(v) = m.frame_engine_results.lock().unwrap().remove(name) {
+                if !v.is_empty() || m.frame_engine_inboxes.lock().unwrap().contains_key(name) {
+                    return v;
+                }
+                // empty but was present; keep looking? prefer first non-empty
+                // but empty is meaningful (no records). Return it.
+                return v;
+            }
+        }
+        Vec::new()
     }
 
     fn has_pending_reload(&self) -> bool {
@@ -2709,6 +2752,8 @@ impl TsRuntime {
                         systems,
                         layout_hash,
                         pending_messages: std::sync::Mutex::new(HashMap::default()),
+                        frame_engine_inboxes: std::sync::Mutex::new(HashMap::default()),
+                        frame_engine_results: std::sync::Mutex::new(HashMap::default()),
                     });
                 }
                 Err(diags) => {
@@ -2932,6 +2977,15 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
             m.compiled.runtime().push_msg_inbox_record(&name, p);
         }
     }
+    // Engine-owned messages are injected for this frame (same-tick intercept path).
+    let engine_inboxes = std::mem::take(&mut *m.frame_engine_inboxes.lock().unwrap());
+    let mut engine_names: Vec<(String, usize)> = Vec::new();
+    for (name, payloads) in &engine_inboxes {
+        engine_names.push((name.clone(), payloads.len()));
+        for p in payloads {
+            m.compiled.runtime().push_msg_inbox_record(name, p.clone());
+        }
+    }
     // Ensure outboxes exist for declared/written message types by pre-registering from frame loads.
     for sys in m.compiled.systems() {
         let name = if !sys.fn_name.is_empty() { sys.fn_name.as_str() } else { continue; };
@@ -3051,6 +3105,31 @@ fn invoke_update_systems(m: &TsMod, rows: &[PlayerRow]) {
         });
         drop(live_bufs);
         drop(col_storage);
+    }
+
+    // Snapshot engine-owned inbox results before we clear/collect outboxes.
+    if !engine_names.is_empty() {
+        let mut results = m.frame_engine_results.lock().unwrap();
+        for (name, count) in &engine_names {
+            let statuses = m.compiled.runtime().msg_inbox_statuses(name);
+            let mut out = Vec::with_capacity(*count);
+            let original_payloads = engine_inboxes.get(name);
+            for i in 0..*count {
+                let status = statuses.get(i).copied().unwrap_or(0);
+                let payload = if let Some(ptr) = m.compiled.runtime().msg_ctx_payload_ptr(name, i) {
+                    let len = original_payloads.and_then(|v| v.get(i)).map(|p| p.len()).unwrap_or(0);
+                    if len == 0 {
+                        Vec::new()
+                    } else {
+                        unsafe { std::slice::from_raw_parts(ptr as *const u8, len) }.to_vec()
+                    }
+                } else {
+                    original_payloads.and_then(|v| v.get(i).cloned()).unwrap_or_default()
+                };
+                out.push(EngineMsgResult { status, payload });
+            }
+            results.insert(name.clone(), out);
+        }
     }
 
     // No-same-pass delivery: collect outboxes for next dispatch/tick.
@@ -3330,7 +3409,11 @@ impl Plugin for TsScriptingPlugin {
                     // Same event sources as the Lua forwarders, so a tick sees
                     // everything that happened this frame for both backends.
                     .after(crate::events::dispatch_incoming)
-                    .after(crate::ui::dispatch_ui_packets),
+                    .after(crate::ui::dispatch_ui_packets)
+                    // Engine intercept bridge: TS sees PlaceBlockRequested inbox
+                    // after intercept phase and before default handler.
+                    .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::PlaceBlockRequested>)
+                    .before(crate::interaction::handle_place_block),
             )
             .add_systems(
                 Update,
@@ -3381,6 +3464,161 @@ fn player_positions(world: &mut World) -> HashMap<String, (f32, f32, f32)> {
         out.insert(format!("{}", player.0), (pos.0.x, pos.0.y, pos.0.z));
     }
     out
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct PlaceBlockRequestedTs {
+    player_id: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: i32,
+    kind_id: i32,
+    _pad: i32,
+}
+
+fn face_to_i32(face: exsolis_common::Face) -> i32 {
+    match face {
+        exsolis_common::Face::Top => 0,
+        exsolis_common::Face::Bottom => 1,
+        exsolis_common::Face::Left => 2,
+        exsolis_common::Face::Right => 3,
+        exsolis_common::Face::Front => 4,
+        exsolis_common::Face::Back => 5,
+    }
+}
+
+fn i32_to_face(v: i32) -> exsolis_common::Face {
+    match v {
+        1 => exsolis_common::Face::Bottom,
+        2 => exsolis_common::Face::Left,
+        3 => exsolis_common::Face::Right,
+        4 => exsolis_common::Face::Front,
+        5 => exsolis_common::Face::Back,
+        _ => exsolis_common::Face::Top,
+    }
+}
+
+fn stage_engine_intercept_messages(world: &mut World, runtime: &TsRuntime) {
+    // PlaceBlockRequested (proof slice)
+    let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>() else {
+        return;
+    };
+    if inbox.records.is_empty() {
+        runtime.stage_engine_message_inbox("PlaceBlockRequested", Vec::new());
+        return;
+    }
+    let blocks = world.get_resource::<crate::blocks::ServerBlocks>();
+    let payloads: Vec<Vec<u8>> = inbox
+        .records
+        .iter()
+        .map(|rec| {
+            let p = rec.payload();
+            let kind_id = blocks
+                .and_then(|b| b.id(&p.kind))
+                .map(|id| id as i32)
+                .unwrap_or(-1);
+            let msg = PlaceBlockRequestedTs {
+                player_id: p.player_id as i64,
+                x: p.pos.x,
+                y: p.pos.y,
+                z: p.pos.z,
+                face: face_to_i32(p.face),
+                kind_id,
+                _pad: 0,
+            };
+            unsafe {
+                std::slice::from_raw_parts(
+                    (&msg as *const PlaceBlockRequestedTs) as *const u8,
+                    std::mem::size_of::<PlaceBlockRequestedTs>(),
+                )
+            }
+            .to_vec()
+        })
+        .collect();
+    runtime.stage_engine_message_inbox("PlaceBlockRequested", payloads);
+}
+
+fn apply_engine_intercept_results(world: &mut World, runtime: &TsRuntime) {
+    // Single-mod assumption for now: first staged result wins (deterministic mod order).
+    let results = runtime.take_engine_message_results("PlaceBlockRequested");
+    if results.is_empty() {
+        return;
+    }
+    let resolved_kinds: Vec<Option<String>> = results
+        .iter()
+        .map(|res| {
+            if res.payload.len() == std::mem::size_of::<PlaceBlockRequestedTs>() {
+                let ts = unsafe { *(res.payload.as_ptr() as *const PlaceBlockRequestedTs) };
+                if ts.kind_id >= 0 {
+                    world
+                        .get_resource::<crate::blocks::ServerBlocks>()
+                        .and_then(|blocks| {
+                            blocks
+                                .name(ts.kind_id as u16)
+                                .map(|s| s.to_string())
+                        })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>() else {
+        return;
+    };
+    for ((rec, res), resolved_kind) in inbox
+        .records
+        .iter_mut()
+        .zip(results.into_iter())
+        .zip(resolved_kinds.into_iter())
+    {
+        // Apply payload mutation back (only when TS produced a payload).
+        if res.payload.len() == std::mem::size_of::<PlaceBlockRequestedTs>() {
+            let ts = unsafe { *(res.payload.as_ptr() as *const PlaceBlockRequestedTs) };
+            let new_pos = exsolis_common::BlockPos::new(ts.x, ts.y, ts.z);
+            let new_face = i32_to_face(ts.face);
+            let new_player_id = ts.player_id as u64;
+            let kind_changed = resolved_kind.as_ref().is_some_and(|name| *name != rec.payload().kind);
+            let changed = rec.payload().player_id != new_player_id
+                || rec.payload().pos != new_pos
+                || rec.payload().face != new_face
+                || kind_changed;
+            let payload = if changed {
+                rec.mutate(
+                    "ts:update_system",
+                    crate::message_intercept::Priority::Normal,
+                )
+            } else {
+                rec.payload_mut_untracked()
+            };
+            payload.player_id = new_player_id;
+            payload.pos = new_pos;
+            payload.face = new_face;
+            if let Some(name) = resolved_kind {
+                payload.kind = name;
+            }
+        }
+        // Propagate status monotonically (same rule as InterceptContext).
+        // Note: TS-side attachments are not propagated to Rust typed attachments (follow-up).
+        match res.status {
+            1 => rec.set_status(
+                crate::message_intercept::MessageStatus::Handled,
+                "ts:update_system",
+                crate::message_intercept::Priority::Normal,
+            ),
+            2 => rec.set_status(
+                crate::message_intercept::MessageStatus::Canceled,
+                "ts:update_system",
+                crate::message_intercept::Priority::Normal,
+            ),
+            _ => {}
+        }
+    }
 }
 
 /// Per-tick driver, exclusive (`fn(&mut World)`): the mod runs as its own
@@ -3517,7 +3755,10 @@ pub fn ts_tick_system(world: &mut World) {
     install_resources(res_slots);
     reset_commands();
 
+    // Bridge engine-owned intercept messages into TS MessageReader inboxes.
+    stage_engine_intercept_messages(world, &runtime);
     runtime.tick_ecs(&positions, world_ptr, &rows.players, world);
+    apply_engine_intercept_results(world, &runtime);
 
     // Q2: structural commands commit at end of tick.
     flush_commands();
@@ -4730,6 +4971,73 @@ mod tests {
         let payload_ptr = m.compiled.runtime().msg_ctx_payload_ptr("M", 0).unwrap();
         let v = unsafe { *(payload_ptr as *const i64) };
         assert_eq!(v, 50, "mutate + get<Tag>().unwrap().x should update payload");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_place_block_message_is_visible_to_ts_and_status_propagates() {
+        let dir = mods_dir(&[(
+            "place.ts",
+            r#"
+            interface PlaceBlockRequested {
+              player_id: i64;
+              x: i32;
+              y: i32;
+              z: i32;
+              face: i32;
+              kind_id: i32;
+              _pad: i32;
+            }
+
+            export function on_tick(): void {}
+
+            export function tick(r: MessageReader<PlaceBlockRequested>): void {
+              for (const msg of r) {
+                const d = msg.mutate();
+                d.x = d.x + 10 as i32;
+                d.y = d.y + 20 as i32;
+                d.z = d.z + 30 as i32;
+                msg.set_status(MessageStatus.Handled);
+              }
+            }
+
+            export default { messages: [PlaceBlockRequested], update: tick }
+            "#,
+        )]);
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        assert_eq!(runtime.mods.len(), 1);
+
+        let mut world = World::new();
+        world.insert_resource(crate::message_intercept::InterceptInbox::<crate::interaction::PlaceBlockRequested>::default());
+        {
+            let mut inbox = world
+                .resource_mut::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>();
+            inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::PlaceBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    kind: "exsolis:stone".to_string(),
+                    face: exsolis_common::Face::Top,
+                },
+            ));
+        }
+        world.insert_resource(runtime);
+
+        ts_tick_system(&mut world);
+
+        let inbox = world
+            .resource::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>();
+        assert_eq!(inbox.records.len(), 1);
+        let rec = &inbox.records[0];
+        assert_eq!(rec.status(), crate::message_intercept::MessageStatus::Handled);
+        assert_eq!(rec.payload().pos.x, 11);
+        assert_eq!(rec.payload().pos.y, 22);
+        assert_eq!(rec.payload().pos.z, 33);
+        assert_eq!(rec.payload().player_id, 7);
+        assert!(matches!(rec.payload().face, exsolis_common::Face::Top));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
