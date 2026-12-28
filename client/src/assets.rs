@@ -861,14 +861,35 @@ fn reconcile_extracted(
         })
         .collect();
     fs::create_dir_all(&paths.extracted).map_err(|e| e.to_string())?;
+    let previous = read_blob_manifest(&paths.manifest).unwrap_or_default();
 
     let mut missing = Vec::new();
+    let mut next = BlobManifest {
+        version: 2,
+        entries: HashMap::new(),
+    };
+
     for asset in manifest {
         let relative = fastpack::normalize_path(&asset.path).map_err(|e| e.to_string())?;
         let destination = paths.extracted.join(&relative);
+        let previous_entry = previous.entries.get(&asset.path);
+
+        // Fast path: manifest metadata matches extracted file metadata.
+        if let Some(entry) = previous_entry {
+            if entry.checksum == asset.checksum {
+                if let Some(stamp) = file_stamp(&destination) {
+                    if stamp_matches(entry, stamp) {
+                        next.entries.insert(asset.path.clone(), entry.clone());
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Fallback: verify blob content by checksum, then restore extracted file if needed.
         let blob = blob_path(paths, asset.checksum);
         let Some(bytes) = read_valid_blob(&blob, asset.checksum) else {
-            let _ = fs::remove_file(destination);
+            let _ = fs::remove_file(&destination);
             missing.push(asset.clone());
             continue;
         };
@@ -881,15 +902,68 @@ fn reconcile_extracted(
             }
             write_atomic(&destination, &bytes)?;
         }
+        if let Some((size, mtime_secs, mtime_nanos)) = file_stamp(&destination) {
+            next.entries.insert(
+                asset.path.clone(),
+                BlobManifestEntry {
+                    checksum: asset.checksum,
+                    extracted_size: size,
+                    extracted_mtime_secs: mtime_secs,
+                    extracted_mtime_nanos: mtime_nanos,
+                },
+            );
+        } else {
+            // Keep checksum so next run can rehash/fallback; metadata will refresh later.
+            next.entries.insert(
+                asset.path.clone(),
+                BlobManifestEntry {
+                    checksum: asset.checksum,
+                    extracted_size: 0,
+                    extracted_mtime_secs: 0,
+                    extracted_mtime_nanos: 0,
+                },
+            );
+        }
     }
 
     prune_extracted(&paths.extracted, &paths.extracted, &required)?;
+    write_blob_manifest(&paths.manifest, &next)?;
     Ok(missing)
 }
 
 fn read_valid_blob(path: &Path, checksum: u64) -> Option<Vec<u8>> {
     let bytes = fs::read(path).ok()?;
     (xxh3_64(&bytes) == checksum).then_some(bytes)
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+struct BlobManifestEntry {
+    checksum: u64,
+    #[serde(default)]
+    extracted_size: u64,
+    #[serde(default)]
+    extracted_mtime_secs: i64,
+    #[serde(default)]
+    extracted_mtime_nanos: u32,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+struct BlobManifest {
+    version: u32,
+    entries: HashMap<String, BlobManifestEntry>,
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, i64, u32)> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((meta.len(), duration.as_secs() as i64, duration.subsec_nanos()))
+}
+
+fn stamp_matches(entry: &BlobManifestEntry, stamp: (u64, i64, u32)) -> bool {
+    entry.extracted_size == stamp.0
+        && entry.extracted_mtime_secs == stamp.1
+        && entry.extracted_mtime_nanos == stamp.2
 }
 
 fn prune_extracted(
@@ -924,15 +998,38 @@ fn prune_extracted(
     Ok(())
 }
 
-fn read_blob_manifest(path: &Path) -> Result<HashMap<String, u64>, String> {
+fn read_blob_manifest(path: &Path) -> Result<BlobManifest, String> {
     if !path.exists() {
         return Err("asset cache does not exist".into());
     }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    if let Ok(manifest) = serde_json::from_slice::<BlobManifest>(&bytes) {
+        if manifest.version == 2 || !manifest.entries.is_empty() {
+            return Ok(manifest);
+        }
+    }
+    // Fallback: legacy format was HashMap<String, u64> (path -> checksum).
+    let legacy: HashMap<String, u64> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(BlobManifest {
+        version: 1,
+        entries: legacy
+            .into_iter()
+            .map(|(path, checksum)| {
+                (
+                    path,
+                    BlobManifestEntry {
+                        checksum,
+                        extracted_size: 0,
+                        extracted_mtime_secs: 0,
+                        extracted_mtime_nanos: 0,
+                    },
+                )
+            })
+            .collect(),
+    })
 }
 
-fn write_blob_manifest(path: &Path, manifest: &HashMap<String, u64>) -> Result<(), String> {
+fn write_blob_manifest(path: &Path, manifest: &BlobManifest) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -958,16 +1055,30 @@ fn migrate_legacy_pak(paths: &AssetCachePaths) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     pak.verify(1).map_err(|e| e.to_string())?;
     let mut migrated = read_blob_manifest(&paths.manifest).unwrap_or_default();
+    migrated.version = 2;
     for entry in pak.iter() {
         let blob = blob_path(paths, entry.checksum);
-        if migrated.get(entry.path) == Some(&entry.checksum)
+        let existing = migrated.entries.get(entry.path);
+        if existing.is_some_and(|e| e.checksum == entry.checksum)
             && read_valid_blob(&blob, entry.checksum).is_some()
         {
             continue;
         }
         let data = pak.get(entry.path).map_err(|e| e.to_string())?;
         write_atomic(&blob, data.as_ref())?;
-        migrated.insert(entry.path.to_owned(), entry.checksum);
+        let extracted = paths
+            .extracted
+            .join(fastpack::normalize_path(entry.path).map_err(|e| e.to_string())?);
+        let stamp = file_stamp(&extracted);
+        migrated.entries.insert(
+            entry.path.to_owned(),
+            BlobManifestEntry {
+                checksum: entry.checksum,
+                extracted_size: stamp.map(|s| s.0).unwrap_or(0),
+                extracted_mtime_secs: stamp.map(|s| s.1).unwrap_or(0),
+                extracted_mtime_nanos: stamp.map(|s| s.2).unwrap_or(0),
+            },
+        );
     }
     write_blob_manifest(&paths.manifest, &migrated)?;
     let _ = fs::remove_file(&paths.pak);
@@ -1044,6 +1155,7 @@ fn fetch_merge_extract_once(
             }
         }
         let mut manifest = read_blob_manifest(&paths.manifest).unwrap_or_default();
+        manifest.version = 2;
         for item in expected {
             let data = delta.get(&item.path).map_err(|e| e.to_string())?;
             if xxh3_64(data.as_ref()) != item.checksum {
@@ -1051,7 +1163,6 @@ fn fetch_merge_extract_once(
             }
             let blob = blob_path(paths, item.checksum);
             write_atomic(&blob, data.as_ref())?;
-            manifest.insert(item.path.clone(), item.checksum);
 
             let relative = fastpack::normalize_path(&item.path).map_err(|e| e.to_string())?;
             let destination = paths.extracted.join(relative);
@@ -1059,6 +1170,16 @@ fn fetch_merge_extract_once(
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             write_atomic(&destination, data.as_ref())?;
+            let stamp = file_stamp(&destination);
+            manifest.entries.insert(
+                item.path.clone(),
+                BlobManifestEntry {
+                    checksum: item.checksum,
+                    extracted_size: stamp.map(|s| s.0).unwrap_or(0),
+                    extracted_mtime_secs: stamp.map(|s| s.1).unwrap_or(0),
+                    extracted_mtime_nanos: stamp.map(|s| s.2).unwrap_or(0),
+                },
+            );
         }
         drop(delta);
         write_blob_manifest(&paths.manifest, &manifest)?;
@@ -1206,7 +1327,18 @@ mod tests {
         fs::write(blob_path(&paths, asset.checksum), b"test").unwrap();
         write_blob_manifest(
             &paths.manifest,
-            &HashMap::from([(asset.path.clone(), asset.checksum)]),
+            &BlobManifest {
+                version: 2,
+                entries: HashMap::from([(
+                    asset.path.clone(),
+                    BlobManifestEntry {
+                        checksum: asset.checksum,
+                        extracted_size: 0,
+                        extracted_mtime_secs: 0,
+                        extracted_mtime_nanos: 0,
+                    },
+                )]),
+            },
         )
         .unwrap();
 
@@ -1221,7 +1353,17 @@ mod tests {
         reconcile_extracted(&paths, std::slice::from_ref(&asset)).unwrap();
         assert!(!paths.extracted.join("stale.txt").exists());
 
+        // Fast path: extracted metadata still matches, so corrupted blob is not needed.
         fs::write(blob_path(&paths, asset.checksum), b"corrupt").unwrap();
+        let missing = prepare_cache(&paths, std::slice::from_ref(&asset)).unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(
+            fs::read(paths.extracted.join("textures/test.png")).unwrap(),
+            b"test"
+        );
+
+        // Fallback: metadata mismatch forces blob verification; corrupted blob => missing.
+        fs::write(paths.extracted.join("textures/test.png"), b"tampered").unwrap();
         let missing = prepare_cache(&paths, std::slice::from_ref(&asset)).unwrap();
         assert_eq!(missing, vec![asset.clone()]);
         assert!(!paths.extracted.join("textures/test.png").exists());
@@ -1279,5 +1421,76 @@ mod tests {
         assert_eq!(state["transfer"], UiValue::from("1.5 KiB / size unknown"));
         assert_eq!(state["value"], UiValue::from(0));
         assert_eq!(state["total"], UiValue::from(1));
+    }
+
+    #[test]
+    fn metadata_fast_path_skips_blob_rehash() {
+        let paths = temp_paths("fastpath");
+        let asset = AssetHash {
+            path: "textures/test.png".to_owned(),
+            checksum: xxh3_64(b"test"),
+        };
+        fs::create_dir_all(paths.extracted.join("textures")).unwrap();
+        fs::write(paths.extracted.join("textures/test.png"), b"test").unwrap();
+        let stamp = file_stamp(&paths.extracted.join("textures/test.png")).unwrap();
+        fs::create_dir_all(&paths.blobs).unwrap();
+        // No blob written: fast path must trust matching extracted metadata.
+        write_blob_manifest(
+            &paths.manifest,
+            &BlobManifest {
+                version: 2,
+                entries: HashMap::from([(
+                    asset.path.clone(),
+                    BlobManifestEntry {
+                        checksum: asset.checksum,
+                        extracted_size: stamp.0,
+                        extracted_mtime_secs: stamp.1,
+                        extracted_mtime_nanos: stamp.2,
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+
+        let missing = prepare_cache(&paths, std::slice::from_ref(&asset)).unwrap();
+        assert!(missing.is_empty());
+        let _ = fs::remove_dir_all(paths.blobs.parent().unwrap());
+    }
+
+    #[test]
+    fn metadata_mismatch_falls_back_to_blob_verification() {
+        let paths = temp_paths("fallback");
+        let asset = AssetHash {
+            path: "textures/test.png".to_owned(),
+            checksum: xxh3_64(b"test"),
+        };
+        fs::create_dir_all(paths.extracted.join("textures")).unwrap();
+        fs::write(paths.extracted.join("textures/test.png"), b"stale").unwrap();
+        fs::create_dir_all(&paths.blobs).unwrap();
+        fs::write(blob_path(&paths, asset.checksum), b"test").unwrap();
+        write_blob_manifest(
+            &paths.manifest,
+            &BlobManifest {
+                version: 2,
+                entries: HashMap::from([(
+                    asset.path.clone(),
+                    BlobManifestEntry {
+                        checksum: asset.checksum,
+                        extracted_size: 999,
+                        extracted_mtime_secs: 1,
+                        extracted_mtime_nanos: 2,
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+
+        let missing = prepare_cache(&paths, std::slice::from_ref(&asset)).unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(
+            fs::read(paths.extracted.join("textures/test.png")).unwrap(),
+            b"test"
+        );
+        let _ = fs::remove_dir_all(paths.blobs.parent().unwrap());
     }
 }
