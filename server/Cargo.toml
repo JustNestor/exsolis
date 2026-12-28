@@ -37,7 +37,6 @@ glam.workspace = true
 # `gltf_pack::normalize_glb_textures`.
 image = { workspace = true }
 rand.workspace = true
-rayon.workspace = true
 opensimplex2 = { workspace = true, optional = true }
 smallvec.workspace = true
 rustc-hash.workspace = true

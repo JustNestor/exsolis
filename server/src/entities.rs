@@ -45,6 +45,7 @@ pub struct EntityKindComponent(pub EntityKind);
 
 /// Model the client draws for this entity, if any.
 #[derive(Component, Debug, Clone)]
+#[allow(dead_code)]
 pub struct EntityModel {
     pub path: String,
     pub scale: f32,
@@ -52,6 +53,7 @@ pub struct EntityModel {
 
 /// Authoritative transform, broadcast on change.
 #[derive(Component, Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub struct EntityTransform(pub EntityState);
 
 /// A block entity: an entity whose lifetime is tied to a block position
@@ -96,6 +98,7 @@ pub struct EntityRegistry {
     next_id: EntityId,
 }
 
+#[allow(dead_code)]
 impl EntityRegistry {
     pub fn len(&self) -> usize {
         self.records.len()

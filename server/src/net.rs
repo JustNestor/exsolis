@@ -117,6 +117,7 @@ impl OutgoingPacket {
     }
 
     /// Override the default channel picked by the constructor above.
+    #[allow(dead_code)]
     pub fn on_channel(mut self, channel: impl Into<u8>) -> Self {
         self.channel = channel.into();
         self

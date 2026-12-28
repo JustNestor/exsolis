@@ -630,7 +630,7 @@ fn normalize_bake(quads: &mut [BakedQuad], tris: &mut [super::baked::BakedTri]) 
         (max[2] - min[2]).max(1e-6),
     ];
     let biggest = span[0].max(span[1]).max(span[2]);
-    let mut norm = |p: &mut [f32; 3]| {
+    let norm = |p: &mut [f32; 3]| {
         for a in 0..3 {
             p[a] = (p[a] - min[a]) / biggest;
         }

@@ -561,7 +561,7 @@ fn remember_scroll(
 /// Fresh scroll areas start at 0,0; restore the remembered offset for
 /// their screen (if any) on spawn.
 fn restore_scroll(
-    mut ui: ResMut<UiManager>,
+    ui: ResMut<UiManager>,
     mut areas: Query<(&mut bevy_ui::ScrollPosition, &ChildOf), Added<spawn::UiScrollArea>>,
     parents: Query<&ChildOf>,
     roots: Query<&spawn::UiRoot>,
@@ -1159,7 +1159,7 @@ fn handle_ui_packets(
     mut outgoing: MessageWriter<crate::net::OutgoingPacket>,
     mut ui: ResMut<UiManager>,
     mut commands: Commands,
-    mut visual: UiVisualQueries,
+    visual: UiVisualQueries,
     elements: Query<(Entity, &spawn::UiElement)>,
     click_actions: Query<&spawn::UiClickAction>,
     enter_actions: Query<&spawn::UiPointerEnterAction>,
@@ -1170,11 +1170,11 @@ fn handle_ui_packets(
     children_q: Query<&bevy_ecs::hierarchy::Children>,
 ) {
     let UiVisualQueries {
-        texts: mut texts,
-        images: mut images,
-        bgs: mut bgs,
-        borders: mut borders,
-        nodes: mut nodes,
+        mut texts,
+        mut images,
+        mut bgs,
+        mut borders,
+        mut nodes,
     } = visual;
     for IncomingPacket(msg) in incoming.read() {
         match msg {

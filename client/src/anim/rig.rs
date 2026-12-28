@@ -33,7 +33,7 @@ pub const STATIC_JOINT: usize = 0;
 
 /// One primitive after the rig has placed it in joint space.
 #[derive(Clone)]
-struct BakedPrimitive {
+pub(crate) struct BakedPrimitive {
     vertices: Vec<GltfVertex>,
     indices: Vec<u32>,
     material_index: Option<usize>,

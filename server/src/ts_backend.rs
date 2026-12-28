@@ -260,6 +260,7 @@ thread_local! {
 }
 
 #[derive(Clone, Default)]
+#[allow(dead_code)]
 struct TsInvSlot {
     id: i32,
     count: i32,
@@ -2627,6 +2628,7 @@ impl TsRuntime {
     /// Unchanged files keep their compiled module (JIT memory is *not*
     /// re-allocated just because a sibling mod changed); new/changed files are
     /// recompiled; a failing mod keeps its previous build and logs the errors.
+    #[allow(dead_code)]
     pub fn reload(&mut self) {
         self.reload_with_registry(None);
     }

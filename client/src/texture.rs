@@ -464,7 +464,7 @@ fn setup_textures(
             };
             let mut frames = Vec::with_capacity(order.len());
             for strip_idx in order {
-                let mut buf = vec![0u8; (row_bytes * frame_h as usize)];
+                let mut buf = vec![0u8; row_bytes * frame_h as usize];
                 for row in 0..frame_h as usize {
                     let src = ((strip_idx * frame_h as usize + row) * row_bytes)..;
                     let dst = (row * row_bytes)..((row + 1) * row_bytes);

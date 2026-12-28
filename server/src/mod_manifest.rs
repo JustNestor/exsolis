@@ -17,6 +17,7 @@ struct ManifestFile {
 
 /// A validated manifest for one mod.
 #[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
 pub(crate) struct ModManifest {
     pub(crate) id: String,
     pub(crate) dependencies: Vec<String>,

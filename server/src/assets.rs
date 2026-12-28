@@ -373,6 +373,7 @@ pub fn handle_disconnected(client_id: PlayerId, pending: &mut PendingAssetJoins)
 /// Push named assets to one connected client as a pak delta. Paths are
 /// resolved through the server catalog, so caller-provided strings never
 /// become filesystem paths.
+#[allow(dead_code)]
 pub fn push_assets(
     player_id: PlayerId,
     paths: &[String],
@@ -398,6 +399,7 @@ pub fn push_assets(
 }
 
 /// Instruct a client to make assets resident using its registered handlers.
+#[allow(dead_code)]
 pub fn request_load(
     outgoing: &mut MessageWriter<OutgoingPacket>,
     player_id: PlayerId,

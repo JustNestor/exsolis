@@ -87,12 +87,12 @@ pub(super) struct BufferRange {
     pub persistent: bool,
 }
 
-pub(super) enum EffectPipeline {
+pub(crate) enum EffectPipeline {
     Compute(Arc<ComputePipeline>),
     Graphics(Arc<GraphicsPipeline>),
 }
 
-pub(super) struct PreparedPass {
+pub(crate) struct PreparedPass {
     pub id: String,
     pub kind: PassKind,
     pub pipeline: EffectPipeline,
@@ -107,7 +107,7 @@ pub(super) struct PreparedPass {
     pub indirect: Option<(usize, u64)>,
 }
 
-pub(super) struct PreparedEffect {
+pub(crate) struct PreparedEffect {
     pub manifest: EffectManifest,
     instances: Vec<EffectInstance>,
     pub passes: Vec<PreparedPass>,

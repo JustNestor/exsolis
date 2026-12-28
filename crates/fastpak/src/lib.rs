@@ -6,6 +6,7 @@
 //!   maps a path to a 40-byte entry; reading an asset touches only that asset's bytes.
 //! * **Zero-copy for raw assets** – uncompressed blobs are 64-byte aligned and handed out
 //!   as `&[u8]` borrowed directly from the mmap (`Cow::Borrowed`).
+#![allow(uncommon_codepoints)]
 //! * **Per-asset compression** – every asset is its own zstd frame (via `zrip`), so random
 //!   access never needs to decode neighbours. Incompressible assets (png, ogg, ...) are
 //!   stored raw automatically.
@@ -51,11 +52,10 @@ pub use reader::{EntryId, EntryInfo, OpenOptions, Pak};
 pub use writer::PackStats;
 
 // use fastpak::{Intent, Pak, PakBuilder};
-use std::io::{self, Write};
-use std::time::Instant;
 
 #[test]
 fn test_pack_and_fetch_goldclient() {
+    use std::time::Instant;
     let source_dir = "/home/nestor/Games/c-s/drive_c/Games/CS 1.6 GoldClient";
     let pak_path = "goldclient_test.pak";
 

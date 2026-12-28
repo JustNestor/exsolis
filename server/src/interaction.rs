@@ -92,6 +92,7 @@ pub struct UseBlockRequested {
 /// forwards it to Lua (`break_block` with name + numeric id) so the Lua
 /// display inventory can mirror the Rust authority.
 #[derive(Message)]
+#[allow(dead_code)]
 pub struct BreakBlockApplied {
     pub player_id: PlayerId,
     pub pos: BlockPos,

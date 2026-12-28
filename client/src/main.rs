@@ -178,6 +178,7 @@ fn main() {
                 })
                 .set(LogPlugin {
                     custom_layer: log_file_layer,
+                    filter: "wgpu=error,naga=warn,cranelift_jit=warn,cranelift_codegen=warn".into(),
                     ..Default::default()
                 }),
         ))

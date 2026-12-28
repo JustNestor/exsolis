@@ -42,6 +42,7 @@ impl ServerBlocks {
         self.0.is_air(id)
     }
 
+    #[allow(dead_code)]
     pub fn is_block_entity(&self, id: BlockId) -> bool {
         self.0.is_block_entity(id)
     }

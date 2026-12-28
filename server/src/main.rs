@@ -15,10 +15,10 @@ use bevy_renet::{
         NetcodeErrorEvent, NetcodeServerPlugin, NetcodeServerTransport, ServerAuthentication,
         ServerConfig,
     },
-    renet::{ChannelConfig, ConnectionConfig, DefaultChannel, SendType, ServerEvent},
+    renet::{ConnectionConfig, DefaultChannel, ServerEvent},
 };
 
-use exsolis_common::{ClientMessage, PROTOCOL_ID, PlayerId, SERVER_ADDR, ServerMessage, TICK_RATE};
+use exsolis_common::{ClientMessage, PlayerId, SERVER_ADDR, ServerMessage, TICK_RATE};
 
 mod assets;
 mod blocks;
@@ -209,6 +209,7 @@ fn main() {
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(tick)),
             LogPlugin {
                 custom_layer: log_file_layer,
+                filter: "wgpu=error,naga=warn,cranelift_jit=warn,cranelift_codegen=warn".into(),
                 ..Default::default()
             },
         ))

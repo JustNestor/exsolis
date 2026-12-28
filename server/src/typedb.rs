@@ -18,10 +18,7 @@ use std::sync::Arc;
 use bevy_ecs::prelude::Resource;
 use bevy_log::{error, info, warn};
 
-pub use tesjit_dwarf::{
-    FORMAT_VERSION, Field, Head, LeafField, OpaqueKind, TypeArgs, TypeDb, TypeDbDecodeError,
-    TypeDef, TypeName, Variant,
-};
+pub use tesjit_dwarf::TypeDb;
 
 /// Path the type database is read from.
 ///

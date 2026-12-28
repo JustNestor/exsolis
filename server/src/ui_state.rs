@@ -116,6 +116,7 @@ pub struct UiStateStore {
     screens: BTreeMap<PlayerId, BTreeMap<String, ScreenState>>,
 }
 
+#[allow(dead_code)]
 impl UiStateStore {
     /// Apply one logical patch batch and emit one packet containing only
     /// operations that changed the authoritative state.

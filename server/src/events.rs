@@ -36,6 +36,7 @@ impl Plugin for EventsPlugin {
 }
 
 #[derive(Message)]
+#[allow(dead_code)]
 pub struct PlayerMoved(pub Vec3);
 
 #[derive(Message)]
@@ -52,6 +53,7 @@ pub struct PlayerJoined(pub PlayerId);
 pub struct PlayerLeaved(pub PlayerId);
 
 #[derive(Message)]
+#[allow(dead_code)]
 pub struct ChatMessage {
     author: Entity,
     message: String,

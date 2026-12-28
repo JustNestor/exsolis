@@ -24,7 +24,7 @@ use bevy_ecs::prelude::*;
 use bevy_log::warn;
 
 use exsolis_common::{
-    PlayerId, ServerMessage, UI_DRAG_MAX_ID_LEN, UI_MAX_ACTION_LEN, UI_MAX_ID_LEN, UI_MAX_OPEN,
+    PlayerId, UI_DRAG_MAX_ID_LEN, UI_MAX_ACTION_LEN, UI_MAX_ID_LEN, UI_MAX_OPEN,
 };
 
 use crate::net::{GameplaySet, IncomingPacket, OutgoingPacket};
@@ -81,6 +81,7 @@ pub struct UiActionRequested {
 /// remaining validation belongs to whatever owns slot semantics in
 /// modding space.
 #[derive(Message, Debug, Clone)]
+#[allow(dead_code)]
 pub struct UiDragRequested {
     pub player_id: PlayerId,
     pub ui_id: String,

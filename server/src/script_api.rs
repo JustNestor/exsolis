@@ -13,6 +13,7 @@ use crate::Player;
 use crate::chunks::ChunkWorld;
 use crate::net::OutgoingPacket;
 
+#[allow(dead_code)]
 pub(crate) enum ScriptRequest {
     /// `api.send(player_id, kind, ...)` — a raw `ServerMessage` a mod
     /// wants delivered to one player. `kind` is matched against a small
@@ -183,6 +184,7 @@ pub(crate) enum ScriptScalar {
     Bool(bool),
 }
 
+#[allow(dead_code)]
 impl ScriptScalar {
     fn as_f32(&self) -> Option<f32> {
         match self {
@@ -938,8 +940,7 @@ fn block_at(world: &ChunkWorld, pos: BlockPos) -> BlockId {
         .unwrap_or(AIR_ID)
 }
 
-const MOD_ACTION_MAX_DEPTH: usize = 8;
-const MOD_ACTION_MAX_NODES: usize = 256;
+
 
 /// The fixed set of `ServerMessage` kinds a mod is allowed to construct.
 /// Deliberately a small allow-list, not a generic "serialize whatever

@@ -10,7 +10,3 @@ zrip = "0.8"
 memmap2 = "0.9"
 zerocopy = { version = "0.8", features = ["derive"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
