@@ -5304,9 +5304,118 @@ mod tests {
     }
 
     #[test]
+    fn engine_intercept_apply_is_independent_place_empty_break_canceled_same_tick() {
+        // Regression: a previous pattern returned early when PlaceBlock results were empty,
+        // which would skip Break/Use. Here PlaceBlock inbox exists but TS produces no
+        // PlaceBlock results, while BreakBlock is canceled by TS in the same tick.
+        let dir = mods_dir(&[(
+            "break_only.ts",
+            r#"
+            interface BreakBlockRequested {
+              player_id: i64;
+              x: i32;
+              y: i32;
+              z: i32;
+            }
+
+            export function on_tick(): void {}
+
+            export function tick(r: MessageReader<BreakBlockRequested>): void {
+              for (const msg of r) {
+                const d = msg.mutate();
+                d.x = d.x + 100 as i32;
+                d.y = d.y + 200 as i32;
+                d.z = d.z + 300 as i32;
+                msg.set_status(MessageStatus.Canceled);
+              }
+            }
+
+            export default { messages: [BreakBlockRequested], update: tick }
+            "#,
+        )]);
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        assert_eq!(runtime.mods.len(), 1);
+
+        let mut world = World::new();
+        // Place inbox present but TS produces no PlaceBlock results (no PlaceBlock handler).
+        world.insert_resource(crate::message_intercept::InterceptInbox::<
+            crate::interaction::PlaceBlockRequested,
+        >::default());
+        {
+            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
+                crate::interaction::PlaceBlockRequested,
+            >>();
+            inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::PlaceBlockRequested {
+                    player_id: 1,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    kind: "exsolis:stone".to_string(),
+                    face: exsolis_common::Face::Top,
+                },
+            ));
+        }
+        // Break inbox present and will be canceled by TS.
+        world.insert_resource(crate::message_intercept::InterceptInbox::<
+            crate::interaction::BreakBlockRequested,
+        >::default());
+        {
+            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
+                crate::interaction::BreakBlockRequested,
+            >>();
+            inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::BreakBlockRequested {
+                    player_id: 9,
+                    pos: exsolis_common::BlockPos::new(10, 20, 30),
+                },
+            ));
+        }
+        // Intentionally do NOT insert UseBlockRequested inbox (missing inbox must not block others).
+
+        world.insert_resource(runtime);
+        ts_tick_system(&mut world);
+
+        // Place was not handled by TS (no results) - status remains Pass/default.
+        let place_inbox = world.resource::<crate::message_intercept::InterceptInbox<
+            crate::interaction::PlaceBlockRequested,
+        >>();
+        assert_eq!(place_inbox.records.len(), 1);
+        assert_eq!(
+            place_inbox.records[0].status(),
+            crate::message_intercept::MessageStatus::Pass
+        );
+        assert_eq!(place_inbox.records[0].payload().pos.x, 1);
+
+        // Break must be propagated even though place had no TS results.
+        let break_inbox = world.resource::<crate::message_intercept::InterceptInbox<
+            crate::interaction::BreakBlockRequested,
+        >>();
+        assert_eq!(break_inbox.records.len(), 1);
+        let rec = &break_inbox.records[0];
+        assert_eq!(
+            rec.status(),
+            crate::message_intercept::MessageStatus::Canceled
+        );
+        assert_eq!(rec.payload().pos.x, 110);
+        assert_eq!(rec.payload().pos.y, 220);
+        assert_eq!(rec.payload().pos.z, 330);
+        assert_eq!(rec.payload().player_id, 9);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn engine_intercept_bridge_registry_is_declarative() {
         let names: Vec<&str> = ENGINE_INTERCEPT_BRIDGES.iter().map(|b| b.name).collect();
-        assert_eq!(names, vec!["PlaceBlockRequested", "BreakBlockRequested"]);
+        assert_eq!(
+            names,
+            vec![
+                "PlaceBlockRequested",
+                "BreakBlockRequested",
+                "UseBlockRequested",
+            ]
+        );
     }
 
     #[test]
