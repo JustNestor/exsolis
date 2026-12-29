@@ -22,6 +22,17 @@ pub(crate) trait TsSchemaField {
     fn ts_field() -> Result<(Ty, bool), String>;
 }
 
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default)]
+/// TESJIT arena-string pointer stored in an engine-message view.
+pub(crate) struct TsStringHandle(pub i64);
+
+impl TsSchemaField for TsStringHandle {
+    fn ts_field() -> Result<(Ty, bool), String> {
+        Ok((Ty::Str, false))
+    }
+}
+
 macro_rules! scalar_schema_fields {
     ($($type:ty => $ty:expr),* $(,)?) => {
         $(
@@ -90,6 +101,7 @@ fn vec3_schema() -> Result<StructLayout, String> {
 #[derive(Default)]
 pub(crate) struct TsSchemaRegistry {
     by_type: HashMap<TypeId, Arc<StructLayout>>,
+    type_imports: BTreeMap<(String, String), Arc<StructLayout>>,
 }
 
 impl TsSchemaRegistry {
@@ -117,12 +129,47 @@ impl TsSchemaRegistry {
         self.by_type.insert(type_id, Arc::new(layout));
         Ok(())
     }
+
+    pub(crate) fn register_type_import<T: TsSchema>(
+        &mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Result<(), String> {
+        let module = module.into();
+        let name = name.into();
+        if module.is_empty() || !valid_ts_identifier(&name) {
+            return Err(format!("invalid TypeScript type import `{module}::{name}`"));
+        }
+        let mut layout = T::ts_schema()?;
+        if layout.size != std::mem::size_of::<T>() as u64
+            || layout.align != std::mem::align_of::<T>() as u64
+        {
+            return Err(format!(
+                "TypeScript schema for `{module}::{name}` has layout {}:{}, expected {}:{}",
+                layout.size,
+                layout.align,
+                std::mem::size_of::<T>(),
+                std::mem::align_of::<T>()
+            ));
+        }
+        layout.name = name.clone();
+        let key = (module, name);
+        if self.type_imports.contains_key(&key) {
+            return Err(format!(
+                "TypeScript type import `{}::{}` is already registered",
+                key.0, key.1
+            ));
+        }
+        self.type_imports.insert(key, Arc::new(layout));
+        Ok(())
+    }
 }
 
 pub(crate) fn server_ts_schemas() -> Result<TsSchemaRegistry, String> {
     let mut schemas = TsSchemaRegistry::default();
     schemas.register::<crate::movement::PlayerLook>()?;
     schemas.register::<crate::chunks::PlayerPosition>()?;
+    crate::ts_backend::register_engine_message_schemas(&mut schemas)?;
     Ok(schemas)
 }
 
@@ -156,6 +203,7 @@ pub(crate) struct ComponentRegistry {
     by_name: HashMap<String, EngineComponent>,
     ambiguous: HashSet<String>,
     resources: HashSet<ComponentId>,
+    type_imports: BTreeMap<(String, String), Arc<StructLayout>>,
 }
 
 pub(crate) fn layout_hash(params: &[Ty]) -> u64 {
@@ -223,6 +271,7 @@ impl ComponentRegistry {
         schemas: &TsSchemaRegistry,
     ) -> Self {
         let mut registry = Self::default();
+        registry.type_imports.clone_from(&schemas.type_imports);
         registry
             .resources
             .extend(world.iter_resources().map(|(info, _)| info.id()));
@@ -296,6 +345,14 @@ impl ComponentRegistry {
             .map(|(name, component)| (name.as_str(), &component.layout))
     }
 
+    pub(crate) fn type_imports(
+        &self,
+    ) -> impl Iterator<Item = ((&str, &str), &Arc<StructLayout>)> {
+        self.type_imports
+            .iter()
+            .map(|((module, name), layout)| ((module.as_str(), name.as_str()), layout))
+    }
+
     pub(crate) fn write_declarations(&self, root: &Path) -> std::io::Result<()> {
         let path = root.join("exsolis.generated.d.ts");
         let mut layouts = BTreeMap::new();
@@ -305,8 +362,9 @@ impl ComponentRegistry {
             collect_declarations(&component.layout, &mut layouts);
             layouts.insert(name.clone(), component.layout.clone());
         }
-        let mut contents =
-            String::from("// Generated from the current server component layouts; do not edit.\n");
+        let mut contents = String::from(
+            "// Generated from server component and engine-message schemas; do not edit.\n",
+        );
         for (name, layout) in layouts {
             if !valid_ts_identifier(&name) {
                 continue;
@@ -320,6 +378,30 @@ impl ComponentRegistry {
                         declaration_type(&field.ty)
                     ));
                 }
+            }
+            contents.push_str("}\n\n");
+        }
+        let mut modules = BTreeMap::<&str, Vec<(&str, &Arc<StructLayout>)>>::new();
+        for ((module, name), layout) in &self.type_imports {
+            modules
+                .entry(module)
+                .or_default()
+                .push((name, layout));
+        }
+        for (module, types) in modules {
+            contents.push_str(&format!("declare module {module:?} {{\n"));
+            for (name, layout) in types {
+                contents.push_str(&format!("  export interface {name} {{\n"));
+                for field in &layout.fields {
+                    if valid_ts_identifier(&field.name) {
+                        contents.push_str(&format!(
+                            "    {}: {};\n",
+                            field.name,
+                            declaration_type(&field.ty)
+                        ));
+                    }
+                }
+                contents.push_str("  }\n");
             }
             contents.push_str("}\n\n");
         }

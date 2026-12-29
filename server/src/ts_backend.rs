@@ -2565,11 +2565,6 @@ struct TsMod {
     layout_hash: u64,
     /// Custom-message payloads delivered for next dispatch (no same-pass loop).
     pending_messages: std::sync::Mutex<HashMap<String, Vec<Vec<u8>>>>,
-    /// Engine-owned message inboxes injected for the current frame (same-tick).
-    /// Drained by `invoke_update_systems` before system execution.
-    frame_engine_inboxes: std::sync::Mutex<HashMap<String, Vec<Vec<u8>>>>,
-    /// Engine-owned message results captured after system execution (same-tick).
-    frame_engine_results: std::sync::Mutex<HashMap<String, Vec<EngineMsgResult>>>,
 }
 
 /// All TS mods, with the same reload contract as the Lua runtime: a mod that
@@ -2578,6 +2573,9 @@ struct TsMod {
 pub struct TsRuntime {
     /// Shared shape with the Lua outbox; drained by the same translator.
     outbox: Arc<Mutex<Vec<ScriptRequest>>>,
+    /// One engine-message frame shared by all mods in global interceptor order.
+    frame_engine_inboxes: Mutex<HashMap<String, Vec<Vec<u8>>>>,
+    frame_engine_results: Mutex<HashMap<String, Vec<EngineMsgResult>>>,
     host_snapshot: TsHostSnapshot,
     mods: Vec<TsMod>,
     /// Source mtime per mod, for hot reload.
@@ -2607,6 +2605,8 @@ impl TsRuntime {
     pub fn with_root(root: impl Into<PathBuf>) -> Self {
         Self {
             outbox: Arc::new(Mutex::new(Vec::new())),
+            frame_engine_inboxes: Mutex::new(HashMap::default()),
+            frame_engine_results: Mutex::new(HashMap::default()),
             host_snapshot: TsHostSnapshot::default(),
             mods: Vec::new(),
             stamps: HashMap::default(),
@@ -2627,28 +2627,20 @@ impl TsRuntime {
     /// next-tick pending queue. Results are read back via
     /// `take_engine_message_results`.
     pub fn stage_engine_message_inbox(&self, name: &str, payloads: Vec<Vec<u8>>) {
-        for m in &self.mods {
-            m.frame_engine_inboxes
-                .lock()
-                .unwrap()
-                .insert(name.to_owned(), payloads.clone());
-        }
+        self.frame_engine_inboxes
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), payloads);
     }
 
     /// Take back engine-owned message results after TS systems have run.
     /// Returns per-record (status, payload bytes) in inbox order.
     pub fn take_engine_message_results(&self, name: &str) -> Vec<EngineMsgResult> {
-        for m in &self.mods {
-            if let Some(v) = m.frame_engine_results.lock().unwrap().remove(name) {
-                if !v.is_empty() || m.frame_engine_inboxes.lock().unwrap().contains_key(name) {
-                    return v;
-                }
-                // empty but was present; keep looking? prefer first non-empty
-                // but empty is meaningful (no records). Return it.
-                return v;
-            }
-        }
-        Vec::new()
+        self.frame_engine_results
+            .lock()
+            .unwrap()
+            .remove(name)
+            .unwrap_or_default()
     }
 
     fn has_pending_reload(&self) -> bool {
@@ -2752,8 +2744,6 @@ impl TsRuntime {
                         systems,
                         layout_hash,
                         pending_messages: std::sync::Mutex::new(HashMap::default()),
-                        frame_engine_inboxes: std::sync::Mutex::new(HashMap::default()),
-                        frame_engine_results: std::sync::Mutex::new(HashMap::default()),
                     });
                 }
                 Err(diags) => {
@@ -2819,6 +2809,7 @@ impl TsRuntime {
         world: *const ChunkWorld,
         rows: &[PlayerRow],
     ) {
+        let engine_inboxes = std::mem::take(&mut *self.frame_engine_inboxes.lock().unwrap());
         self.with_outbox(|| {
             // The view the host functions resolve rows through points at the
             // buffer the caller owns, not a copy.
@@ -2850,7 +2841,9 @@ impl TsRuntime {
 
             // Phase-2 systems: global deterministic order across mods
             // (priority, mod_id, declaration_order) per ADR-0003.
-            invoke_update_systems_global(&self.mods, rows);
+            let engine_results =
+                invoke_update_systems_global(&self.mods, rows, engine_inboxes);
+            *self.frame_engine_results.lock().unwrap() = engine_results;
             let _ = positions;
             let _ = world;
         });
@@ -3056,12 +3049,7 @@ fn system_effective_priority(m: &TsMod, system_name: &str) -> tesjit::hir::Prior
     best.unwrap_or(tesjit::hir::Priority::Normal)
 }
 
-struct PreparedModFrame {
-    engine_inboxes: HashMap<String, Vec<Vec<u8>>>,
-    engine_names: Vec<(String, usize)>,
-}
-
-fn prepare_mod_frame(m: &TsMod) -> PreparedModFrame {
+fn prepare_mod_frame(m: &TsMod) {
     // Message delivery boundary: start a fresh inbox frame and load messages
     // delivered from previous tick (no same-pass loop).
     m.compiled.runtime().clear_all_msg_inboxes();
@@ -3069,15 +3057,6 @@ fn prepare_mod_frame(m: &TsMod) -> PreparedModFrame {
     for (name, payloads) in pending {
         for p in payloads {
             m.compiled.runtime().push_msg_inbox_record(&name, p);
-        }
-    }
-    // Engine-owned messages are injected for this frame (same-tick intercept path).
-    let engine_inboxes = std::mem::take(&mut *m.frame_engine_inboxes.lock().unwrap());
-    let mut engine_names: Vec<(String, usize)> = Vec::new();
-    for (name, payloads) in &engine_inboxes {
-        engine_names.push((name.clone(), payloads.len()));
-        for p in payloads {
-            m.compiled.runtime().push_msg_inbox_record(name, p.clone());
         }
     }
     // Ensure outboxes/inboxes exist for declared/written/read message types.
@@ -3098,47 +3077,9 @@ fn prepare_mod_frame(m: &TsMod) -> PreparedModFrame {
             }
         }
     }
-    PreparedModFrame {
-        engine_inboxes,
-        engine_names,
-    }
 }
 
-fn finalize_mod_frame(m: &TsMod, prep: PreparedModFrame) {
-    let PreparedModFrame {
-        engine_inboxes,
-        engine_names,
-    } = prep;
-    // Snapshot engine-owned inbox results before we clear/collect outboxes.
-    if !engine_names.is_empty() {
-        let mut results = m.frame_engine_results.lock().unwrap();
-        for (name, count) in &engine_names {
-            let statuses = m.compiled.runtime().msg_inbox_statuses(name);
-            let mut out = Vec::with_capacity(*count);
-            let original_payloads = engine_inboxes.get(name);
-            for i in 0..*count {
-                let status = statuses.get(i).copied().unwrap_or(0);
-                let payload = if let Some(ptr) = m.compiled.runtime().msg_ctx_payload_ptr(name, i) {
-                    let len = original_payloads
-                        .and_then(|v| v.get(i))
-                        .map(|p| p.len())
-                        .unwrap_or(0);
-                    if len == 0 {
-                        Vec::new()
-                    } else {
-                        unsafe { std::slice::from_raw_parts(ptr as *const u8, len) }.to_vec()
-                    }
-                } else {
-                    original_payloads
-                        .and_then(|v| v.get(i).cloned())
-                        .unwrap_or_default()
-                };
-                out.push(EngineMsgResult { status, payload });
-            }
-            results.insert(name.clone(), out);
-        }
-    }
-
+fn finalize_mod_frame(m: &TsMod) {
     // No-same-pass delivery: collect outboxes for next dispatch/tick.
     let mut pending = m.pending_messages.lock().unwrap();
     for sys in m.compiled.systems() {
@@ -3156,7 +3097,12 @@ fn finalize_mod_frame(m: &TsMod, prep: PreparedModFrame) {
     }
 }
 
-fn invoke_update_system(m: &TsMod, sys: &tesjit::hir::SystemExport, rows: &[PlayerRow]) {
+fn invoke_update_system(
+    m: &TsMod,
+    sys: &tesjit::hir::SystemExport,
+    rows: &[PlayerRow],
+    shared_engine_results: &mut HashMap<String, Vec<EngineMsgResult>>,
+) {
     if sys.stage != "update" {
         return;
     }
@@ -3256,8 +3202,33 @@ fn invoke_update_system(m: &TsMod, sys: &tesjit::hir::SystemExport, rows: &[Play
     }
 
     m.compiled.runtime().set_current_system(name);
-    run_guarded(m, name, |compiled| unsafe { compiled.call_void(name, &slots) });
+    let mut message_error = None;
+    run_guarded(m, name, |compiled| {
+        match stage_shared_engine_messages(
+            m,
+            name,
+            shared_engine_results,
+        ) {
+            Ok(staged) => {
+                for (frame_load, slot) in entry.frame_loads.iter().zip(slots.iter_mut()) {
+                    if let tesjit::hir::FrameLoadKind::MessageReader { message, .. } =
+                        &frame_load.kind
+                    {
+                        *slot = compiled.runtime().msg_inbox_ptr(message) as i64;
+                    }
+                }
+                unsafe { compiled.call_void(name, &slots) };
+                if let Err(error) = collect_shared_engine_results(m, &staged, shared_engine_results) {
+                    message_error = Some(error);
+                }
+            }
+            Err(error) => message_error = Some(error),
+        }
+    });
     m.compiled.runtime().set_current_system("");
+    if let Some(error) = message_error {
+        error!("[ts mod] {} system `{}` message bridge failed: {error}", m.name, name);
+    }
     drop(live_bufs);
     drop(col_storage);
 }
@@ -3265,11 +3236,26 @@ fn invoke_update_system(m: &TsMod, sys: &tesjit::hir::SystemExport, rows: &[Play
 /// Invoke update-stage systems across all mods in deterministic global order.
 /// ADR-0003: `(priority, mod_id, declaration_order)`. `mod_id` is the mod name
 /// (source path display) which is stable for a loaded mod set.
-fn invoke_update_systems_global(mods: &[TsMod], rows: &[PlayerRow]) {
-    let mut prepared: Vec<PreparedModFrame> = Vec::with_capacity(mods.len());
+fn invoke_update_systems_global(
+    mods: &[TsMod],
+    rows: &[PlayerRow],
+    engine_inboxes: HashMap<String, Vec<Vec<u8>>>,
+) -> HashMap<String, Vec<EngineMsgResult>> {
     for m in mods {
-        prepared.push(prepare_mod_frame(m));
+        prepare_mod_frame(m);
     }
+    let mut shared_engine_results: HashMap<String, Vec<EngineMsgResult>> = engine_inboxes
+        .into_iter()
+        .map(|(name, payloads)| {
+            (
+                name,
+                payloads
+                    .into_iter()
+                    .map(|payload| EngineMsgResult { status: 0, payload })
+                    .collect(),
+            )
+        })
+        .collect();
 
     let mut systems: Vec<(usize, usize, tesjit::hir::Priority)> = Vec::new();
     for (mod_idx, m) in mods.iter().enumerate() {
@@ -3301,12 +3287,13 @@ fn invoke_update_systems_global(mods: &[TsMod], rows: &[PlayerRow]) {
         let Some(sys) = m.compiled.systems().get(decl_idx) else {
             continue;
         };
-        invoke_update_system(m, sys, rows);
+        invoke_update_system(m, sys, rows, &mut shared_engine_results);
     }
 
-    for (m, prep) in mods.iter().zip(prepared.into_iter()) {
-        finalize_mod_frame(m, prep);
+    for m in mods {
+        finalize_mod_frame(m);
     }
+    shared_engine_results
 }
 
 /// Pack `PlayerRow` into column-major buffers + a QueryChunkDesc array.
@@ -3382,11 +3369,16 @@ fn is_ecs_system_param(param: &Ty) -> bool {
 }
 
 /// Run one handler with fuel armed, the runtime entered, and any trap logged.
-fn run_guarded(m: &TsMod, handler: &str, call: impl Fn(&Compiled)) {
+fn run_guarded(m: &TsMod, handler: &str, call: impl FnMut(&Compiled)) {
     run_guarded_parts(&m.compiled, &m.name, handler, call);
 }
 
-fn run_guarded_parts(compiled: &Compiled, mod_name: &str, handler: &str, call: impl Fn(&Compiled)) {
+fn run_guarded_parts(
+    compiled: &Compiled,
+    mod_name: &str,
+    handler: &str,
+    mut call: impl FnMut(&Compiled),
+) {
     compiled.runtime().reset_fuel(PER_CALL_FUEL);
     let guard = compiled.enter();
     call(compiled);
@@ -3417,6 +3409,11 @@ fn compile_mod(
         builder.host_fn_ref(f);
     }
     if let Some(registry) = registry {
+        for ((module, name), layout) in registry.type_imports() {
+            builder = builder
+                .import_type(module, name, Arc::clone(layout))
+                .map_err(|error| vec![error])?;
+        }
         for (name, layout) in registry.layouts() {
             builder = builder
                 .component(name, Arc::clone(layout))
@@ -3631,8 +3628,8 @@ fn player_positions(world: &mut World) -> HashMap<String, (f32, f32, f32)> {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct PlaceBlockRequestedTs {
+#[derive(Clone, Copy, Debug, Default, tesjit_schema::TsSchema)]
+pub(crate) struct PlaceBlockRequestedTs {
     player_id: i64,
     x: i32,
     y: i32,
@@ -3643,21 +3640,24 @@ struct PlaceBlockRequestedTs {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct BreakBlockRequestedTs {
+#[derive(Clone, Copy, Debug, Default, tesjit_schema::TsSchema)]
+pub(crate) struct BreakBlockRequestedTs {
     player_id: i64,
     x: i32,
     y: i32,
     z: i32,
+    _pad: i32,
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct UseBlockRequestedTs {
+#[derive(Clone, Copy, Debug, Default, tesjit_schema::TsSchema)]
+pub(crate) struct UseBlockRequestedTs {
     player_id: i64,
     x: i32,
     y: i32,
     z: i32,
+    _pad: i32,
+    action: crate::ts_ecs::TsStringHandle,
 }
 
 fn face_to_i32(face: exsolis_common::Face) -> i32 {
@@ -3682,224 +3682,410 @@ fn i32_to_face(v: i32) -> exsolis_common::Face {
     }
 }
 
-/// Declarative bridge between a Rust engine intercept inbox and the TS runtime.
-///
-/// Adding a new engine message type is one entry in [`ENGINE_INTERCEPT_BRIDGES`]
-/// plus a pair of small stage/apply functions. Behavior is identical to the
-/// previous hand-written per-message code.
+/// An engine-message view must be a repr(C) struct with only integer-like
+/// fields and explicit padding, so every byte pattern is safe to copy.
+unsafe trait TsEngineMessageView: crate::ts_ecs::TsSchema + Copy + Default {}
+
+unsafe impl TsEngineMessageView for PlaceBlockRequestedTs {}
+unsafe impl TsEngineMessageView for BreakBlockRequestedTs {}
+unsafe impl TsEngineMessageView for UseBlockRequestedTs {}
+
+fn encode_engine_view<V: TsEngineMessageView>(view: &V) -> Vec<u8> {
+    unsafe { std::slice::from_raw_parts((view as *const V).cast::<u8>(), std::mem::size_of::<V>()) }
+        .to_vec()
+}
+
+fn decode_engine_view<V: TsEngineMessageView>(bytes: &[u8]) -> Result<V, String> {
+    if bytes.len() != std::mem::size_of::<V>() {
+        return Err(format!(
+            "engine message view has {} bytes, expected {}",
+            bytes.len(),
+            std::mem::size_of::<V>()
+        ));
+    }
+    Ok(unsafe { bytes.as_ptr().cast::<V>().read_unaligned() })
+}
+
+/// Explicit opt-in contract for bridging a Bevy message into the TS runtime.
+trait TsEngineMessage: Message + Sized {
+    type View: TsEngineMessageView;
+    type Update;
+
+    const NAME: &'static str;
+
+    fn encode(message: &Self, world: &World) -> Result<Vec<u8>, String>;
+    fn decode(payload: &[u8], world: &World) -> Result<Self::Update, String>;
+    fn apply(record: &mut crate::message_intercept::InterceptContext<Self>, update: Self::Update);
+
+    fn register_schema(schemas: &mut TsSchemaRegistry) -> Result<(), String> {
+        schemas.register_type_import::<Self::View>("exsolis", Self::NAME)
+    }
+
+    fn to_runtime_payload(
+        payload: &[u8],
+        _runtime: &tesjit::runtime::TesjitRuntime,
+    ) -> Result<Vec<u8>, String> {
+        decode_engine_view::<Self::View>(payload)?;
+        Ok(payload.to_vec())
+    }
+
+    fn from_runtime_payload(
+        payload: &[u8],
+        _runtime: &tesjit::runtime::TesjitRuntime,
+    ) -> Result<Vec<u8>, String> {
+        decode_engine_view::<Self::View>(payload)?;
+        Ok(payload.to_vec())
+    }
+}
+
+struct PlaceBlockRequestedUpdate {
+    player_id: u64,
+    pos: BlockPos,
+    face: exsolis_common::Face,
+    kind: Option<String>,
+}
+
+impl TsEngineMessage for crate::interaction::PlaceBlockRequested {
+    type View = PlaceBlockRequestedTs;
+    type Update = PlaceBlockRequestedUpdate;
+
+    const NAME: &'static str = "PlaceBlockRequested";
+
+    fn encode(message: &Self, world: &World) -> Result<Vec<u8>, String> {
+        let kind_id = world
+            .get_resource::<crate::blocks::ServerBlocks>()
+            .and_then(|blocks| blocks.id(&message.kind))
+            .map(i32::from)
+            .unwrap_or(-1);
+        Ok(encode_engine_view(&PlaceBlockRequestedTs {
+            player_id: message.player_id as i64,
+            x: message.pos.x,
+            y: message.pos.y,
+            z: message.pos.z,
+            face: face_to_i32(message.face),
+            kind_id,
+            _pad: 0,
+        }))
+    }
+
+    fn decode(payload: &[u8], world: &World) -> Result<Self::Update, String> {
+        let view = decode_engine_view::<PlaceBlockRequestedTs>(payload)?;
+        let kind = (0..=u16::MAX as i32)
+            .contains(&view.kind_id)
+            .then(|| {
+                world
+                    .get_resource::<crate::blocks::ServerBlocks>()
+                    .and_then(|blocks| blocks.name(view.kind_id as u16))
+                    .map(str::to_owned)
+            })
+            .flatten();
+        Ok(PlaceBlockRequestedUpdate {
+            player_id: view.player_id as u64,
+            pos: BlockPos::new(view.x, view.y, view.z),
+            face: i32_to_face(view.face),
+            kind,
+        })
+    }
+
+    fn apply(record: &mut crate::message_intercept::InterceptContext<Self>, update: Self::Update) {
+        let current = record.payload();
+        let changed = current.player_id != update.player_id
+            || current.pos != update.pos
+            || current.face != update.face
+            || update
+                .kind
+                .as_ref()
+                .is_some_and(|kind| *kind != current.kind);
+        let payload = if changed {
+            record.mutate(
+                "ts:update_system",
+                crate::message_intercept::Priority::Normal,
+            )
+        } else {
+            record.payload_mut_untracked()
+        };
+        payload.player_id = update.player_id;
+        payload.pos = update.pos;
+        payload.face = update.face;
+        if let Some(kind) = update.kind {
+            payload.kind = kind;
+        }
+    }
+}
+
+struct BreakBlockRequestedUpdate {
+    player_id: u64,
+    pos: BlockPos,
+}
+
+impl TsEngineMessage for crate::interaction::BreakBlockRequested {
+    type View = BreakBlockRequestedTs;
+    type Update = BreakBlockRequestedUpdate;
+
+    const NAME: &'static str = "BreakBlockRequested";
+
+    fn encode(message: &Self, _world: &World) -> Result<Vec<u8>, String> {
+        Ok(encode_engine_view(&BreakBlockRequestedTs {
+            player_id: message.player_id as i64,
+            x: message.pos.x,
+            y: message.pos.y,
+            z: message.pos.z,
+            _pad: 0,
+        }))
+    }
+
+    fn decode(payload: &[u8], _world: &World) -> Result<Self::Update, String> {
+        let view = decode_engine_view::<BreakBlockRequestedTs>(payload)?;
+        Ok(BreakBlockRequestedUpdate {
+            player_id: view.player_id as u64,
+            pos: BlockPos::new(view.x, view.y, view.z),
+        })
+    }
+
+    fn apply(record: &mut crate::message_intercept::InterceptContext<Self>, update: Self::Update) {
+        let changed =
+            record.payload().player_id != update.player_id || record.payload().pos != update.pos;
+        let payload = if changed {
+            record.mutate(
+                "ts:update_system",
+                crate::message_intercept::Priority::Normal,
+            )
+        } else {
+            record.payload_mut_untracked()
+        };
+        payload.player_id = update.player_id;
+        payload.pos = update.pos;
+    }
+}
+
+struct UseBlockRequestedData {
+    player_id: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+    action: String,
+}
+
+fn read_engine_field<const N: usize>(payload: &[u8], offset: usize) -> Result<[u8; N], String> {
+    let end = offset
+        .checked_add(N)
+        .ok_or_else(|| "engine message field offset overflow".to_owned())?;
+    payload
+        .get(offset..end)
+        .ok_or_else(|| "engine message payload is truncated".to_owned())?
+        .try_into()
+        .map_err(|_| "engine message field has an invalid size".to_owned())
+}
+
+fn parse_use_block_payload(payload: &[u8]) -> Result<UseBlockRequestedData, String> {
+    if payload.len() < 28 {
+        return Err("UseBlockRequested payload is truncated".to_owned());
+    }
+    let action_len = u32::from_le_bytes(read_engine_field(payload, 24)?) as usize;
+    if action_len > exsolis_common::BLOCK_ACTION_MAX_LEN {
+        return Err("UseBlockRequested action exceeds the engine limit".to_owned());
+    }
+    let expected_len = 28usize
+        .checked_add(action_len)
+        .ok_or_else(|| "UseBlockRequested action length overflow".to_owned())?;
+    if payload.len() != expected_len {
+        return Err("UseBlockRequested payload has an invalid length".to_owned());
+    }
+    let action = std::str::from_utf8(&payload[28..])
+        .map_err(|error| format!("UseBlockRequested action is not UTF-8: {error}"))?
+        .to_owned();
+    Ok(UseBlockRequestedData {
+        player_id: i64::from_le_bytes(read_engine_field(payload, 0)?),
+        x: i32::from_le_bytes(read_engine_field(payload, 8)?),
+        y: i32::from_le_bytes(read_engine_field(payload, 12)?),
+        z: i32::from_le_bytes(read_engine_field(payload, 16)?),
+        action,
+    })
+}
+
+fn encode_use_block_payload(data: &UseBlockRequestedData) -> Result<Vec<u8>, String> {
+    if data.action.len() > exsolis_common::BLOCK_ACTION_MAX_LEN {
+        return Err("UseBlockRequested action exceeds the engine limit".to_owned());
+    }
+    let action_len = u32::try_from(data.action.len())
+        .map_err(|_| "UseBlockRequested action is too long".to_owned())?;
+    let mut payload = Vec::with_capacity(28 + data.action.len());
+    payload.extend_from_slice(&data.player_id.to_le_bytes());
+    payload.extend_from_slice(&data.x.to_le_bytes());
+    payload.extend_from_slice(&data.y.to_le_bytes());
+    payload.extend_from_slice(&data.z.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    payload.extend_from_slice(&action_len.to_le_bytes());
+    payload.extend_from_slice(data.action.as_bytes());
+    Ok(payload)
+}
+
+impl TsEngineMessage for crate::interaction::UseBlockRequested {
+    type View = UseBlockRequestedTs;
+    type Update = UseBlockRequestedData;
+
+    const NAME: &'static str = "UseBlockRequested";
+
+    fn encode(message: &Self, _world: &World) -> Result<Vec<u8>, String> {
+        encode_use_block_payload(&UseBlockRequestedData {
+            player_id: message.player_id as i64,
+            x: message.pos.x,
+            y: message.pos.y,
+            z: message.pos.z,
+            action: message.action.clone(),
+        })
+    }
+
+    fn decode(payload: &[u8], _world: &World) -> Result<Self::Update, String> {
+        parse_use_block_payload(payload)
+    }
+
+    fn apply(record: &mut crate::message_intercept::InterceptContext<Self>, update: Self::Update) {
+        let pos = BlockPos::new(update.x, update.y, update.z);
+        let player_id = update.player_id as u64;
+        let current = record.payload();
+        let changed =
+            current.player_id != player_id || current.pos != pos || current.action != update.action;
+        let payload = if changed {
+            record.mutate(
+                "ts:update_system",
+                crate::message_intercept::Priority::Normal,
+            )
+        } else {
+            record.payload_mut_untracked()
+        };
+        payload.player_id = player_id;
+        payload.pos = pos;
+        payload.action = update.action;
+    }
+
+    fn to_runtime_payload(
+        payload: &[u8],
+        runtime: &tesjit::runtime::TesjitRuntime,
+    ) -> Result<Vec<u8>, String> {
+        let data = parse_use_block_payload(payload)?;
+        let action = runtime.make_string(&data.action);
+        if let Some(trap) = runtime.trap() {
+            return Err(format!(
+                "failed to allocate UseBlockRequested action: {trap:?}"
+            ));
+        }
+        Ok(encode_engine_view(&UseBlockRequestedTs {
+            player_id: data.player_id,
+            x: data.x,
+            y: data.y,
+            z: data.z,
+            _pad: 0,
+            action: crate::ts_ecs::TsStringHandle(action),
+        }))
+    }
+
+    fn from_runtime_payload(
+        payload: &[u8],
+        runtime: &tesjit::runtime::TesjitRuntime,
+    ) -> Result<Vec<u8>, String> {
+        let view = decode_engine_view::<UseBlockRequestedTs>(payload)?;
+        encode_use_block_payload(&UseBlockRequestedData {
+            player_id: view.player_id,
+            x: view.x,
+            y: view.y,
+            z: view.z,
+            action: runtime.read_string(view.action.0)?,
+        })
+    }
+}
+
 struct EngineInterceptBridge {
     name: &'static str,
+    view_size: usize,
+    register_schema: fn(&mut TsSchemaRegistry) -> Result<(), String>,
+    to_runtime_payload: fn(&[u8], &tesjit::runtime::TesjitRuntime) -> Result<Vec<u8>, String>,
+    from_runtime_payload: fn(&[u8], &tesjit::runtime::TesjitRuntime) -> Result<Vec<u8>, String>,
     stage: fn(&mut World, &TsRuntime),
     apply: fn(&mut World, &TsRuntime),
 }
 
-fn stage_use_block_intercept(world: &mut World, runtime: &TsRuntime) {
-    if let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::UseBlockRequested>>() {
-        if inbox.records.is_empty() { runtime.stage_engine_message_inbox("UseBlockRequested", Vec::new()); }
-        else {
-            let payloads: Vec<Vec<u8>> = inbox.records.iter().map(|rec| {
-                let p = rec.payload();
-                let msg = UseBlockRequestedTs { player_id: p.player_id as i64, x: p.pos.x, y: p.pos.y, z: p.pos.z };
-                unsafe { std::slice::from_raw_parts((&msg as *const UseBlockRequestedTs) as *const u8, std::mem::size_of::<UseBlockRequestedTs>()) }.to_vec()
-            }).collect();
-            runtime.stage_engine_message_inbox("UseBlockRequested", payloads);
-        }
-    }
-}
-fn apply_use_block_intercept(world: &mut World, runtime: &TsRuntime) {
-    let results = runtime.take_engine_message_results("UseBlockRequested");
-    if results.is_empty() { return; }
-    if let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::InterceptInbox<crate::interaction::UseBlockRequested>>() {
-        for (rec, res) in inbox.records.iter_mut().zip(results.into_iter()) {
-            if res.payload.len() == std::mem::size_of::<UseBlockRequestedTs>() {
-                let ts = unsafe { *(res.payload.as_ptr() as *const UseBlockRequestedTs) };
-                let new_pos = exsolis_common::BlockPos::new(ts.x, ts.y, ts.z);
-                let new_player_id = ts.player_id as u64;
-                let changed = rec.payload().player_id != new_player_id || rec.payload().pos != new_pos;
-                let payload = if changed { rec.mutate("ts:update_system", crate::message_intercept::Priority::Normal) } else { rec.payload_mut_untracked() };
-                payload.player_id = new_player_id; payload.pos = new_pos;
-            }
-            match res.status {
-                1 => rec.set_status(crate::message_intercept::MessageStatus::Handled, "ts:update_system", crate::message_intercept::Priority::Normal),
-                2 => rec.set_status(crate::message_intercept::MessageStatus::Canceled, "ts:update_system", crate::message_intercept::Priority::Normal),
-                _ => {}
-            }
+impl EngineInterceptBridge {
+    const fn new<M: TsEngineMessage>() -> Self {
+        Self {
+            name: M::NAME,
+            view_size: std::mem::size_of::<M::View>(),
+            register_schema: register_engine_message_schema::<M>,
+            to_runtime_payload: M::to_runtime_payload,
+            from_runtime_payload: M::from_runtime_payload,
+            stage: stage_engine_message::<M>,
+            apply: apply_engine_message::<M>,
         }
     }
 }
 
-const ENGINE_INTERCEPT_BRIDGES: &[EngineInterceptBridge] = &[
-    EngineInterceptBridge {
-        name: "PlaceBlockRequested",
-        stage: stage_place_block_intercept,
-        apply: apply_place_block_intercept,
-    },
-    EngineInterceptBridge {
-        name: "BreakBlockRequested",
-        stage: stage_break_block_intercept,
-        apply: apply_break_block_intercept,
-    },
-    EngineInterceptBridge {
-        name: "UseBlockRequested",
-        stage: stage_use_block_intercept,
-        apply: apply_use_block_intercept,
-    },
-];
-
-fn stage_engine_intercept_messages(world: &mut World, runtime: &TsRuntime) {
-    for bridge in ENGINE_INTERCEPT_BRIDGES {
-        (bridge.stage)(world, runtime);
-    }
+fn register_engine_message_schema<M: TsEngineMessage>(
+    schemas: &mut TsSchemaRegistry,
+) -> Result<(), String> {
+    M::register_schema(schemas)
 }
 
-fn apply_engine_intercept_results(world: &mut World, runtime: &TsRuntime) {
-    // Single-mod assumption for now: first staged result wins (deterministic mod order).
-    for bridge in ENGINE_INTERCEPT_BRIDGES {
-        (bridge.apply)(world, runtime);
-    }
-}
-
-fn stage_place_block_intercept(world: &mut World, runtime: &TsRuntime) {
-    let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>() else {
+fn stage_engine_message<M: TsEngineMessage>(world: &mut World, runtime: &TsRuntime) {
+    let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<M>>() else {
         return;
     };
-    if inbox.records.is_empty() {
-        runtime.stage_engine_message_inbox("PlaceBlockRequested", Vec::new());
-        return;
-    }
-    let blocks = world.get_resource::<crate::blocks::ServerBlocks>();
-    let payloads: Vec<Vec<u8>> = inbox
+    let payloads = match inbox
         .records
         .iter()
-        .map(|rec| {
-            let p = rec.payload();
-            let kind_id = blocks
-                .and_then(|b| b.id(&p.kind))
-                .map(|id| id as i32)
-                .unwrap_or(-1);
-            let msg = PlaceBlockRequestedTs {
-                player_id: p.player_id as i64,
-                x: p.pos.x,
-                y: p.pos.y,
-                z: p.pos.z,
-                face: face_to_i32(p.face),
-                kind_id,
-                _pad: 0,
-            };
-            unsafe {
-                std::slice::from_raw_parts(
-                    (&msg as *const PlaceBlockRequestedTs) as *const u8,
-                    std::mem::size_of::<PlaceBlockRequestedTs>(),
-                )
-            }
-            .to_vec()
-        })
-        .collect();
-    runtime.stage_engine_message_inbox("PlaceBlockRequested", payloads);
-}
-
-fn stage_break_block_intercept(world: &mut World, runtime: &TsRuntime) {
-    let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<crate::interaction::BreakBlockRequested>>() else {
-        return;
+        .map(|record| M::encode(record.payload(), world))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(payloads) => payloads,
+        Err(error) => {
+            error!("TS engine message {} could not be staged: {error}", M::NAME);
+            return;
+        }
     };
-    if inbox.records.is_empty() {
-        runtime.stage_engine_message_inbox("BreakBlockRequested", Vec::new());
-        return;
-    }
-    let payloads: Vec<Vec<u8>> = inbox
-        .records
-        .iter()
-        .map(|rec| {
-            let p = rec.payload();
-            let msg = BreakBlockRequestedTs {
-                player_id: p.player_id as i64,
-                x: p.pos.x,
-                y: p.pos.y,
-                z: p.pos.z,
-            };
-            unsafe {
-                std::slice::from_raw_parts(
-                    (&msg as *const BreakBlockRequestedTs) as *const u8,
-                    std::mem::size_of::<BreakBlockRequestedTs>(),
-                )
-            }
-            .to_vec()
-        })
-        .collect();
-    runtime.stage_engine_message_inbox("BreakBlockRequested", payloads);
+    runtime.stage_engine_message_inbox(M::NAME, payloads);
 }
 
-fn apply_place_block_intercept(world: &mut World, runtime: &TsRuntime) {
-    let results = runtime.take_engine_message_results("PlaceBlockRequested");
+fn apply_engine_message<M: TsEngineMessage>(world: &mut World, runtime: &TsRuntime) {
+    let results = runtime.take_engine_message_results(M::NAME);
     if results.is_empty() {
         return;
     }
-    let resolved_kinds: Vec<Option<String>> = results
+    let updates = results
         .iter()
-        .map(|res| {
-            if res.payload.len() == std::mem::size_of::<PlaceBlockRequestedTs>() {
-                let ts = unsafe { *(res.payload.as_ptr() as *const PlaceBlockRequestedTs) };
-                if ts.kind_id >= 0 {
-                    world
-                        .get_resource::<crate::blocks::ServerBlocks>()
-                        .and_then(|blocks| {
-                            blocks
-                                .name(ts.kind_id as u16)
-                                .map(|s| s.to_string())
-                        })
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        })
-        .collect();
-
-    let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>() else {
+        .map(|result| M::decode(&result.payload, world))
+        .collect::<Vec<_>>();
+    let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::InterceptInbox<M>>()
+    else {
         return;
     };
-    for ((rec, res), resolved_kind) in inbox
+    if inbox.records.len() != results.len() {
+        error!(
+            "TS engine message {} returned {} results for {} records",
+            M::NAME,
+            results.len(),
+            inbox.records.len()
+        );
+        return;
+    }
+    for ((record, result), update) in inbox
         .records
         .iter_mut()
         .zip(results.into_iter())
-        .zip(resolved_kinds.into_iter())
+        .zip(updates.into_iter())
     {
-        // Apply payload mutation back (only when TS produced a payload).
-        if res.payload.len() == std::mem::size_of::<PlaceBlockRequestedTs>() {
-            let ts = unsafe { *(res.payload.as_ptr() as *const PlaceBlockRequestedTs) };
-            let new_pos = exsolis_common::BlockPos::new(ts.x, ts.y, ts.z);
-            let new_face = i32_to_face(ts.face);
-            let new_player_id = ts.player_id as u64;
-            let kind_changed = resolved_kind.as_ref().is_some_and(|name| *name != rec.payload().kind);
-            let changed = rec.payload().player_id != new_player_id
-                || rec.payload().pos != new_pos
-                || rec.payload().face != new_face
-                || kind_changed;
-            let payload = if changed {
-                rec.mutate(
-                    "ts:update_system",
-                    crate::message_intercept::Priority::Normal,
-                )
-            } else {
-                rec.payload_mut_untracked()
-            };
-            payload.player_id = new_player_id;
-            payload.pos = new_pos;
-            payload.face = new_face;
-            if let Some(name) = resolved_kind {
-                payload.kind = name;
-            }
+        match update {
+            Ok(update) => M::apply(record, update),
+            Err(error) => error!(
+                "TS engine message {} could not be decoded: {error}",
+                M::NAME
+            ),
         }
-        // Propagate status monotonically (same rule as InterceptContext).
-        // Note: TS-side attachments are not propagated to Rust typed attachments (follow-up).
-        match res.status {
-            1 => rec.set_status(
+        match result.status {
+            1 => record.set_status(
                 crate::message_intercept::MessageStatus::Handled,
                 "ts:update_system",
                 crate::message_intercept::Priority::Normal,
             ),
-            2 => rec.set_status(
+            2 => record.set_status(
                 crate::message_intercept::MessageStatus::Canceled,
                 "ts:update_system",
                 crate::message_intercept::Priority::Normal,
@@ -3909,36 +4095,104 @@ fn apply_place_block_intercept(world: &mut World, runtime: &TsRuntime) {
     }
 }
 
-fn apply_break_block_intercept(world: &mut World, runtime: &TsRuntime) {
-    let results = runtime.take_engine_message_results("BreakBlockRequested");
-    if results.is_empty() {
-        return;
+const ENGINE_INTERCEPT_BRIDGES: &[EngineInterceptBridge] = &[
+    EngineInterceptBridge::new::<crate::interaction::PlaceBlockRequested>(),
+    EngineInterceptBridge::new::<crate::interaction::BreakBlockRequested>(),
+    EngineInterceptBridge::new::<crate::interaction::UseBlockRequested>(),
+];
+
+pub(crate) fn register_engine_message_schemas(
+    schemas: &mut TsSchemaRegistry,
+) -> Result<(), String> {
+    for bridge in ENGINE_INTERCEPT_BRIDGES {
+        (bridge.register_schema)(schemas)?;
     }
-    let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::InterceptInbox<crate::interaction::BreakBlockRequested>>() else {
-        return;
-    };
-    for (rec, res) in inbox.records.iter_mut().zip(results.into_iter()) {
-        if res.payload.len() == std::mem::size_of::<BreakBlockRequestedTs>() {
-            let ts = unsafe { *(res.payload.as_ptr() as *const BreakBlockRequestedTs) };
-            let new_pos = exsolis_common::BlockPos::new(ts.x, ts.y, ts.z);
-            let new_player_id = ts.player_id as u64;
-            let changed = rec.payload().player_id != new_player_id || rec.payload().pos != new_pos;
-            let payload = if changed {
-                rec.mutate("ts:update_system", crate::message_intercept::Priority::Normal)
-            } else {
-                rec.payload_mut_untracked()
-            };
-            payload.player_id = new_player_id;
-            payload.pos = new_pos;
-        }
-        match res.status {
-            1 => rec.set_status(crate::message_intercept::MessageStatus::Handled, "ts:update_system", crate::message_intercept::Priority::Normal),
-            2 => rec.set_status(crate::message_intercept::MessageStatus::Canceled, "ts:update_system", crate::message_intercept::Priority::Normal),
-            _ => {}
-        }
+    Ok(())
+}
+
+fn stage_engine_intercept_messages(world: &mut World, runtime: &TsRuntime) {
+    for bridge in ENGINE_INTERCEPT_BRIDGES {
+        (bridge.stage)(world, runtime);
     }
 }
 
+fn apply_engine_intercept_results(world: &mut World, runtime: &TsRuntime) {
+    for bridge in ENGINE_INTERCEPT_BRIDGES {
+        (bridge.apply)(world, runtime);
+    }
+}
+
+fn stage_shared_engine_messages(
+    m: &TsMod,
+    system_name: &str,
+    shared: &HashMap<String, Vec<EngineMsgResult>>,
+) -> Result<Vec<String>, String> {
+    let runtime = m.compiled.runtime();
+    let mut prepared = Vec::new();
+    for name in system_read_message_names(m, system_name) {
+        let Some(records) = shared.get(&name) else {
+            continue;
+        };
+        let Some(bridge) = ENGINE_INTERCEPT_BRIDGES
+            .iter()
+            .find(|bridge| bridge.name == name)
+        else {
+            continue;
+        };
+        let payloads = records
+            .iter()
+            .map(|record| (bridge.to_runtime_payload)(&record.payload, &runtime))
+            .collect::<Result<Vec<_>, _>>()?;
+        prepared.push((name, payloads));
+    }
+    let mut staged = Vec::with_capacity(prepared.len());
+    for (name, payloads) in prepared {
+        runtime.reset_msg_inbox(&name);
+        for payload in payloads {
+            runtime.push_msg_inbox_record(&name, payload);
+        }
+        staged.push(name);
+    }
+    Ok(staged)
+}
+
+fn collect_shared_engine_results(
+    m: &TsMod,
+    names: &[String],
+    shared: &mut HashMap<String, Vec<EngineMsgResult>>,
+) -> Result<(), String> {
+    let runtime = m.compiled.runtime();
+    for name in names {
+        let Some(records) = shared.get_mut(name) else {
+            continue;
+        };
+        let Some(bridge) = ENGINE_INTERCEPT_BRIDGES
+            .iter()
+            .find(|bridge| bridge.name == name)
+        else {
+            continue;
+        };
+        let statuses = runtime.msg_inbox_statuses(name);
+        if statuses.len() != records.len() {
+            return Err(format!(
+                "engine message {name} has {} statuses for {} records",
+                statuses.len(),
+                records.len()
+            ));
+        }
+        for (index, record) in records.iter_mut().enumerate() {
+            if record.status == 0 && matches!(statuses.get(index), Some(1 | 2)) {
+                record.status = statuses[index];
+            }
+            if let Some(ptr) = runtime.msg_ctx_payload_ptr(name, index) {
+                let payload =
+                    unsafe { std::slice::from_raw_parts(ptr as *const u8, bridge.view_size) };
+                record.payload = (bridge.from_runtime_payload)(payload, &runtime)?;
+            }
+        }
+    }
+    Ok(())
+}
 /// Per-tick driver, exclusive (`fn(&mut World)`): the mod runs as its own
 /// system with the world to itself.
 ///
@@ -4537,6 +4791,177 @@ mod tests {
             position.fields[0].ty,
             Ty::Struct(ref nested) if nested.fields.len() == 3
         ));
+    }
+
+    #[test]
+    fn engine_message_types_are_generated_and_importable_by_mods() {
+        let dir = mods_dir(&[
+            (
+                "spawn_protect.ts",
+                include_str!("../../mods/ts/spawn_protect.ts"),
+            ),
+            (
+                "use_block_probe.ts",
+                r#"
+                import type { UseBlockRequested } from "exsolis";
+                export function rewrite_use(use: MessageReader<UseBlockRequested>): void {
+                  for (const msg of use) {
+                    msg.set_status(MessageStatus.Canceled);
+                    const data = msg.mutate();
+                    data.action = "close";
+                  }
+                }
+                export default {
+                  messages: [UseBlockRequested],
+                  update: rewrite_use,
+                  intercept: [
+                    { system: rewrite_use, message: "UseBlockRequested", priority: Priority.Normal }
+                  ]
+                };
+                "#,
+            ),
+        ]);
+        let mut world = World::new();
+        let schemas = crate::ts_ecs::server_ts_schemas().unwrap();
+        let registry = ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
+        registry.write_declarations(&dir).unwrap();
+
+        let declarations =
+            std::fs::read_to_string(dir.join("exsolis.generated.d.ts")).unwrap();
+        let checked_in_declarations = include_str!("../../mods/exsolis.generated.d.ts");
+        assert_eq!(
+            declarations
+                .split_once("declare module \"exsolis\" {")
+                .unwrap()
+                .1
+                .trim(),
+            checked_in_declarations
+                .split_once("declare module \"exsolis\" {")
+                .unwrap()
+                .1
+                .trim()
+        );
+        assert!(declarations.contains("declare module \"exsolis\""));
+        assert!(declarations.contains("export interface PlaceBlockRequested"));
+        assert!(declarations.contains("export interface BreakBlockRequested"));
+        assert!(declarations.contains("export interface UseBlockRequested"));
+        assert!(declarations.contains("action: string"));
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        let probe_path = dir.join("use_block_probe.ts");
+        let probe_compile = compile_mod(&probe_path, Some(&registry));
+        assert!(
+            probe_compile.is_ok(),
+            "UseBlockRequested probe failed to compile: {:?}",
+            probe_compile.err()
+        );
+        runtime.reload_with_registry(Some(&registry));
+        assert_eq!(
+            runtime.mods.len(),
+            2,
+            "spawn_protect and the UseBlockRequested probe should compile against registered engine message schemas"
+        );
+        let use_mod = runtime
+            .mods
+            .iter()
+            .find(|mod_runtime| mod_runtime.name.ends_with("use_block_probe.ts"))
+            .unwrap();
+        assert!(use_mod
+            .compiled
+            .systems()
+            .iter()
+            .any(|system| system.fn_name == "rewrite_use" && system.stage == "update"));
+        assert_eq!(
+            system_read_message_names(use_mod, "rewrite_use"),
+            vec!["UseBlockRequested"]
+        );
+
+        let mut place_inbox = crate::message_intercept::InterceptInbox::<
+            crate::interaction::PlaceBlockRequested,
+        >::default();
+        place_inbox
+            .records
+            .push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::PlaceBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    kind: "exsolis:stone".to_owned(),
+                    face: exsolis_common::Face::Top,
+                },
+            ));
+        world.insert_resource(place_inbox);
+
+        let mut break_inbox = crate::message_intercept::InterceptInbox::<
+            crate::interaction::BreakBlockRequested,
+        >::default();
+        break_inbox
+            .records
+            .push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::BreakBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                },
+            ));
+        world.insert_resource(break_inbox);
+
+        let mut use_inbox =
+            crate::message_intercept::InterceptInbox::<crate::interaction::UseBlockRequested>::default();
+        use_inbox
+            .records
+            .push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::UseBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    action: "open".to_owned(),
+                },
+            ));
+        world.insert_resource(use_inbox);
+        world.insert_resource(runtime);
+
+        ts_tick_system(&mut world);
+
+        let runtime_statuses = world
+            .resource::<TsRuntime>()
+            .mods
+            .iter()
+            .find(|mod_runtime| mod_runtime.name.ends_with("use_block_probe.ts"))
+            .unwrap()
+            .compiled
+            .runtime()
+            .msg_inbox_statuses("UseBlockRequested");
+        assert_eq!(runtime_statuses, vec![2]);
+
+        let place_status = world
+            .resource::<crate::message_intercept::InterceptInbox<
+                crate::interaction::PlaceBlockRequested,
+            >>()
+            .records[0]
+            .status();
+        let break_status = world
+            .resource::<crate::message_intercept::InterceptInbox<
+                crate::interaction::BreakBlockRequested,
+            >>()
+            .records[0]
+            .status();
+        let use_action = &world
+            .resource::<crate::message_intercept::InterceptInbox<
+                crate::interaction::UseBlockRequested,
+            >>()
+            .records[0]
+            .payload()
+            .action;
+        let use_status = world
+            .resource::<crate::message_intercept::InterceptInbox<
+                crate::interaction::UseBlockRequested,
+            >>()
+            .records[0]
+            .status();
+        assert_eq!(place_status, crate::message_intercept::MessageStatus::Canceled);
+        assert_eq!(break_status, crate::message_intercept::MessageStatus::Canceled);
+        assert_eq!(use_status, crate::message_intercept::MessageStatus::Canceled);
+        assert_eq!(use_action, "close");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6033,6 +6458,87 @@ mod tests {
             "unrelated release must not mount inventory"
         );
         PullCtx::uninstall();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_message_interceptors_share_mutations_and_cancellation_across_mods() {
+        let dir = mods_dir(&[
+            (
+                "a_mutate.ts",
+                r#"
+                interface PlaceBlockRequested {
+                  player_id: i64; x: i32; y: i32; z: i32; face: i32; kind_id: i32; _pad: i32;
+                }
+                export function mutate(r: MessageReader<PlaceBlockRequested>): void {
+                  for (const msg of r) {
+                    const d = msg.mutate();
+                    d.x = d.x + 10 as i32;
+                  }
+                }
+                export default {
+                  messages: [PlaceBlockRequested],
+                  update: [mutate],
+                  intercept: [{ system: mutate, message: "PlaceBlockRequested", priority: Priority.Early }]
+                }
+                "#,
+            ),
+            (
+                "z_cancel.ts",
+                r#"
+                interface PlaceBlockRequested {
+                  player_id: i64; x: i32; y: i32; z: i32; face: i32; kind_id: i32; _pad: i32;
+                }
+                export function cancel(r: MessageReader<PlaceBlockRequested>): void {
+                  for (const msg of r) {
+                    const d = msg.mutate();
+                    if (d.x == 11) {
+                      d.x = d.x + 1 as i32;
+                      msg.set_status(MessageStatus.Canceled);
+                    }
+                  }
+                }
+                export default {
+                  messages: [PlaceBlockRequested],
+                  update: [cancel],
+                  intercept: [{ system: cancel, message: "PlaceBlockRequested", priority: Priority.Late }]
+                }
+                "#,
+            ),
+        ]);
+
+        let mut runtime = TsRuntime::with_root(dir.clone());
+        runtime.reload();
+        assert_eq!(runtime.mods.len(), 2);
+
+        let mut world = World::new();
+        world.insert_resource(crate::message_intercept::InterceptInbox::<
+            crate::interaction::PlaceBlockRequested,
+        >::default());
+        world
+            .resource_mut::<crate::message_intercept::InterceptInbox<
+                crate::interaction::PlaceBlockRequested,
+            >>()
+            .records
+            .push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::PlaceBlockRequested {
+                    player_id: 7,
+                    pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    kind: "exsolis:stone".to_string(),
+                    face: exsolis_common::Face::Top,
+                },
+            ));
+        world.insert_resource(runtime);
+
+        ts_tick_system(&mut world);
+
+        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+            crate::interaction::PlaceBlockRequested,
+        >>();
+        let rec = &inbox.records[0];
+        assert_eq!(rec.status(), crate::message_intercept::MessageStatus::Canceled);
+        assert_eq!(rec.payload().pos.x, 12);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
