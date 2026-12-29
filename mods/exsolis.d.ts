@@ -116,6 +116,16 @@ declare function ui_hide(player_id: string, id: string): void;
 /** Register a keybind on the client. */
 declare function register_keybind(id: string, default_key: string, description: string): void;
 
+/** Broadcast a mod action to all clients (used by client-side FXM effects). */
+declare function broadcast_action(id: string, payload_json: string): void;
+
+/** Broadcast an unreliable mod action to all clients. */
+declare function broadcast_action_unreliable(id: string, payload_json: string): void;
+
+/** Convert numbers to strings for building JSON payloads. */
+declare function f64_to_str(v: f64): string;
+declare function i32_to_str(v: i32): string;
+
 // ───────────────────────── query rows ─────────────────────────
 //
 // The hands the mod a *view* of the world for one tick: a packed array of rows
