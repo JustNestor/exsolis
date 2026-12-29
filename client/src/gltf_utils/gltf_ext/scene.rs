@@ -4,8 +4,8 @@ use crate::gltf_utils::convert_coordinates::{convert_gltf_matrix, convert_gltf_t
 use fixedbitset::FixedBitSet;
 use glam::{Mat4, Quat, Vec3};
 use gltf::scene::Node;
-use std::collections::HashSet;
 use rustc_hash::FxHashMap as HashMap;
+use std::collections::HashSet;
 
 /// Checks all glTF nodes for cycles, starting at the scene root.
 pub fn check_for_cycles(document: &gltf::Document) -> Result<(), String> {

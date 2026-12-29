@@ -36,8 +36,8 @@
 //! is logged with the mod name and the mod keeps running on the next call —
 //! one buggy mod never takes the server down.
 
-use std::collections::HashSet;
 use rustc_hash::FxHashMap as HashMap;
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -2747,7 +2747,11 @@ impl TsRuntime {
                     });
                 }
                 Err(diags) => {
-                    error!("[ts mod] {} failed to compile ({} error(s)):", path.display(), diags.len());
+                    error!(
+                        "[ts mod] {} failed to compile ({} error(s)):",
+                        path.display(),
+                        diags.len()
+                    );
                     for d in &diags {
                         error!("[ts mod]   {d:?}");
                     }
@@ -2803,11 +2807,22 @@ impl TsRuntime {
 
     /// Call every mod's `on_tick` export and any `export default` systems
     /// scheduled on the `"update"` stage, with a fresh fuel budget each.
+    #[cfg(test)]
     fn tick(
         &self,
         positions: &HashMap<String, (f32, f32, f32)>,
         world: *const ChunkWorld,
         rows: &[PlayerRow],
+    ) {
+        self.tick_with_bridges(positions, world, rows, &[]);
+    }
+
+    fn tick_with_bridges(
+        &self,
+        positions: &HashMap<String, (f32, f32, f32)>,
+        world: *const ChunkWorld,
+        rows: &[PlayerRow],
+        bridges: &[EngineInterceptBridge],
     ) {
         let engine_inboxes = std::mem::take(&mut *self.frame_engine_inboxes.lock().unwrap());
         self.with_outbox(|| {
@@ -2842,7 +2857,7 @@ impl TsRuntime {
             // Phase-2 systems: global deterministic order across mods
             // (priority, mod_id, declaration_order) per ADR-0003.
             let engine_results =
-                invoke_update_systems_global(&self.mods, rows, engine_inboxes);
+                invoke_update_systems_global(&self.mods, rows, engine_inboxes, bridges);
             *self.frame_engine_results.lock().unwrap() = engine_results;
             let _ = positions;
             let _ = world;
@@ -2851,14 +2866,26 @@ impl TsRuntime {
 
     /// Run legacy hooks and linked ECS-query systems while the exclusive
     /// Bevy world borrow keeps every table pointer valid.
-    pub(crate) fn tick_ecs(
+    #[cfg(test)]
+    fn tick_ecs(
         &mut self,
         positions: &HashMap<String, (f32, f32, f32)>,
         chunk_world: *const ChunkWorld,
         rows: &[PlayerRow],
         world: &mut World,
     ) {
-        self.tick(positions, chunk_world, rows);
+        self.tick_ecs_with_bridges(positions, chunk_world, rows, world, &[]);
+    }
+
+    fn tick_ecs_with_bridges(
+        &mut self,
+        positions: &HashMap<String, (f32, f32, f32)>,
+        chunk_world: *const ChunkWorld,
+        rows: &[PlayerRow],
+        world: &mut World,
+        bridges: &[EngineInterceptBridge],
+    ) {
+        self.tick_with_bridges(positions, chunk_world, rows, bridges);
         OUTBOX.with(|outbox| *outbox.borrow_mut() = Some(Arc::clone(&self.outbox)));
         for m in &mut self.mods {
             let TsMod {
@@ -2968,6 +2995,7 @@ fn priority_rank(p: tesjit::hir::Priority) -> u8 {
         tesjit::hir::Priority::Normal => 2,
         tesjit::hir::Priority::Late => 3,
         tesjit::hir::Priority::Last => 4,
+        tesjit::hir::Priority::Final => 5,
     }
 }
 
@@ -3014,12 +3042,17 @@ fn system_read_message_names(m: &TsMod, system_name: &str) -> Vec<String> {
     out
 }
 
-/// Effective scheduling priority for a system.
+/// Effective scheduling priority for a TS update system.
+///
 /// A system runs once per tick; it may read multiple message types. Its
 /// execution order uses the highest-precedence (minimum rank) effective priority
 /// across message types it actually reads. For each read message type, an
 /// explicit intercept entry for (system, message) overrides priority; otherwise
 /// the type is auto-registered as Priority.Normal (ADR-0003).
+///
+/// Limitation: priority is per system invocation, not per message type. A single
+/// system cannot be Early for one message type and Late for another; split such
+/// logic into separate systems when ordering matters.
 fn system_effective_priority(m: &TsMod, system_name: &str) -> tesjit::hir::Priority {
     let mut best: Option<tesjit::hir::Priority> = None;
     let mut consider = |p: tesjit::hir::Priority| {
@@ -3061,7 +3094,11 @@ fn prepare_mod_frame(m: &TsMod) {
     }
     // Ensure outboxes/inboxes exist for declared/written/read message types.
     for sys in m.compiled.systems() {
-        let name = if !sys.fn_name.is_empty() { sys.fn_name.as_str() } else { continue; };
+        let name = if !sys.fn_name.is_empty() {
+            sys.fn_name.as_str()
+        } else {
+            continue;
+        };
         if let Some(entry) = m.compiled.entry(name) {
             for fl in &entry.frame_loads {
                 if let tesjit::hir::FrameLoadKind::MessageWriter { message, layout } = &fl.kind {
@@ -3069,7 +3106,9 @@ fn prepare_mod_frame(m: &TsMod) {
                         .as_ref()
                         .map(|l| (l.size as usize, l.align as usize))
                         .unwrap_or((8, 8));
-                    m.compiled.runtime().register_msg_outbox(message, size, align);
+                    m.compiled
+                        .runtime()
+                        .register_msg_outbox(message, size, align);
                 } else if let tesjit::hir::FrameLoadKind::MessageReader { message, .. } = &fl.kind {
                     // ensure inbox exists
                     m.compiled.runtime().msg_inbox_ptr(message);
@@ -3083,7 +3122,11 @@ fn finalize_mod_frame(m: &TsMod) {
     // No-same-pass delivery: collect outboxes for next dispatch/tick.
     let mut pending = m.pending_messages.lock().unwrap();
     for sys in m.compiled.systems() {
-        let name = if !sys.fn_name.is_empty() { sys.fn_name.as_str() } else { continue; };
+        let name = if !sys.fn_name.is_empty() {
+            sys.fn_name.as_str()
+        } else {
+            continue;
+        };
         if let Some(entry) = m.compiled.entry(name) {
             for fl in &entry.frame_loads {
                 if let tesjit::hir::FrameLoadKind::MessageWriter { message, .. } = &fl.kind {
@@ -3102,6 +3145,7 @@ fn invoke_update_system(
     sys: &tesjit::hir::SystemExport,
     rows: &[PlayerRow],
     shared_engine_results: &mut HashMap<String, Vec<EngineMsgResult>>,
+    bridges: &[EngineInterceptBridge],
 ) {
     if sys.stage != "update" {
         return;
@@ -3146,10 +3190,9 @@ fn invoke_update_system(
         match &fl.kind {
             tesjit::hir::FrameLoadKind::Query { shape } => {
                 let (desc_buf, count, cols) =
-                    with_pull(|ctx| pack_query_generic(rows, shape, &ctx.packers))
-                        .unwrap_or_else(|| {
-                            pack_query_generic(rows, shape, &QueryPackRegistry::engine_defaults())
-                        });
+                    with_pull(|ctx| pack_query_generic(rows, shape, &ctx.packers)).unwrap_or_else(
+                        || pack_query_generic(rows, shape, &QueryPackRegistry::engine_defaults()),
+                    );
                 let ptr = desc_buf.as_ptr() as u64;
                 live_bufs.push(desc_buf);
                 col_storage.extend(cols);
@@ -3203,22 +3246,28 @@ fn invoke_update_system(
 
     m.compiled.runtime().set_current_system(name);
     let mut message_error = None;
+    let mut pass_views = Vec::with_capacity(entry.frame_loads.len());
     run_guarded(m, name, |compiled| {
-        match stage_shared_engine_messages(
-            m,
-            name,
-            shared_engine_results,
-        ) {
+        match stage_shared_engine_messages(m, name, shared_engine_results, bridges) {
             Ok(staged) => {
                 for (frame_load, slot) in entry.frame_loads.iter().zip(slots.iter_mut()) {
-                    if let tesjit::hir::FrameLoadKind::MessageReader { message, .. } =
-                        &frame_load.kind
+                    if let tesjit::hir::FrameLoadKind::MessageReader {
+                        message, priority, ..
+                    } = &frame_load.kind
                     {
-                        *slot = compiled.runtime().msg_inbox_ptr(message) as i64;
+                        if *priority == tesjit::hir::Priority::Final {
+                            let view = compiled.runtime().msg_inbox_pass_view(message);
+                            pass_views.push(view);
+                            *slot = pass_views.last_mut().unwrap().as_ptr() as i64;
+                        } else {
+                            *slot = compiled.runtime().msg_inbox_ptr(message) as i64;
+                        }
                     }
                 }
                 unsafe { compiled.call_void(name, &slots) };
-                if let Err(error) = collect_shared_engine_results(m, &staged, shared_engine_results) {
+                if let Err(error) =
+                    collect_shared_engine_results(m, &staged, shared_engine_results, bridges)
+                {
                     message_error = Some(error);
                 }
             }
@@ -3227,7 +3276,10 @@ fn invoke_update_system(
     });
     m.compiled.runtime().set_current_system("");
     if let Some(error) = message_error {
-        error!("[ts mod] {} system `{}` message bridge failed: {error}", m.name, name);
+        error!(
+            "[ts mod] {} system `{}` message bridge failed: {error}",
+            m.name, name
+        );
     }
     drop(live_bufs);
     drop(col_storage);
@@ -3240,6 +3292,7 @@ fn invoke_update_systems_global(
     mods: &[TsMod],
     rows: &[PlayerRow],
     engine_inboxes: HashMap<String, Vec<Vec<u8>>>,
+    bridges: &[EngineInterceptBridge],
 ) -> HashMap<String, Vec<EngineMsgResult>> {
     for m in mods {
         prepare_mod_frame(m);
@@ -3287,7 +3340,7 @@ fn invoke_update_systems_global(
         let Some(sys) = m.compiled.systems().get(decl_idx) else {
             continue;
         };
-        invoke_update_system(m, sys, rows, &mut shared_engine_results);
+        invoke_update_system(m, sys, rows, &mut shared_engine_results, bridges);
     }
 
     for m in mods {
@@ -3534,9 +3587,8 @@ fn discover_ts_files(root: &Path) -> io::Result<Vec<PathBuf>> {
 
 // ───────────────────────────── Bevy wiring ─────────────────────────────
 
-/// Plugin for the TS backend: its own reload/tick/drain systems, ordered the
-/// same way as the Lua ones so both backends see the same tick in the same
-/// order.
+/// Plugin for the TS backend: reloads mods, runs their systems, and drains
+/// mod output in order with the current tick's incoming events.
 pub struct TsScriptingPlugin;
 
 impl Plugin for TsScriptingPlugin {
@@ -3556,9 +3608,11 @@ impl Plugin for TsScriptingPlugin {
                     ts_forward_creative_give,
                     ts_forward_inventory_changed,
                 )
+                    .chain()
                     .after(crate::events::dispatch_incoming)
                     .after(crate::ui::dispatch_ui_packets)
-                    .after(ts_tick_system),
+                    .after(ts_tick_system)
+                    .after(crate::message_intercept::IMessagePostFinalSet),
             )
             .add_systems(
                 Update,
@@ -3567,20 +3621,13 @@ impl Plugin for TsScriptingPlugin {
                     // everything that happened this frame for both backends.
                     .after(crate::events::dispatch_incoming)
                     .after(crate::ui::dispatch_ui_packets)
-                    // Engine intercept bridge: TS sees request inboxes after intercept
-                    // phase and before default handlers.
-                    .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::PlaceBlockRequested>)
-                    .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::BreakBlockRequested>)
-                    .after(crate::message_intercept::intercept_phase_clone::<crate::interaction::UseBlockRequested>)
-                    .before(crate::interaction::handle_place_block)
-                    .before(crate::interaction::handle_break_block)
-                    .before(crate::interaction::handle_use_block),
+                    .after(crate::message_intercept::IMessageDispatchSet)
+                    .before(crate::message_intercept::IMessageFinalSet),
             )
             .add_systems(
                 Update,
                 ts_drain_system
-                    .after(ts_tick_system)
-                    .after(ts_forward_keybind_action)
+                    .after(ts_forward_inventory_changed)
                     .before(crate::net::flush_outgoing),
             );
     }
@@ -3684,7 +3731,10 @@ fn i32_to_face(v: i32) -> exsolis_common::Face {
 
 /// An engine-message view must be a repr(C) struct with only integer-like
 /// fields and explicit padding, so every byte pattern is safe to copy.
-unsafe trait TsEngineMessageView: crate::ts_ecs::TsSchema + Copy + Default {}
+pub(crate) unsafe trait TsEngineMessageView:
+    crate::ts_ecs::TsSchema + Copy + Default
+{
+}
 
 unsafe impl TsEngineMessageView for PlaceBlockRequestedTs {}
 unsafe impl TsEngineMessageView for BreakBlockRequestedTs {}
@@ -3706,12 +3756,10 @@ fn decode_engine_view<V: TsEngineMessageView>(bytes: &[u8]) -> Result<V, String>
     Ok(unsafe { bytes.as_ptr().cast::<V>().read_unaligned() })
 }
 
-/// Explicit opt-in contract for bridging a Bevy message into the TS runtime.
-trait TsEngineMessage: Message + Sized {
+/// Explicit opt-in contract for bridging an IMessage into the TS runtime.
+pub(crate) trait TsEngineMessage: crate::message_intercept::IMessage + Sized {
     type View: TsEngineMessageView;
     type Update;
-
-    const NAME: &'static str;
 
     fn encode(message: &Self, world: &World) -> Result<Vec<u8>, String>;
     fn decode(payload: &[u8], world: &World) -> Result<Self::Update, String>;
@@ -3738,7 +3786,7 @@ trait TsEngineMessage: Message + Sized {
     }
 }
 
-struct PlaceBlockRequestedUpdate {
+pub(crate) struct PlaceBlockRequestedUpdate {
     player_id: u64,
     pos: BlockPos,
     face: exsolis_common::Face,
@@ -3748,8 +3796,6 @@ struct PlaceBlockRequestedUpdate {
 impl TsEngineMessage for crate::interaction::PlaceBlockRequested {
     type View = PlaceBlockRequestedTs;
     type Update = PlaceBlockRequestedUpdate;
-
-    const NAME: &'static str = "PlaceBlockRequested";
 
     fn encode(message: &Self, world: &World) -> Result<Vec<u8>, String> {
         let kind_id = world
@@ -3797,7 +3843,7 @@ impl TsEngineMessage for crate::interaction::PlaceBlockRequested {
                 .as_ref()
                 .is_some_and(|kind| *kind != current.kind);
         let payload = if changed {
-            record.mutate(
+            record.mutate_with(
                 "ts:update_system",
                 crate::message_intercept::Priority::Normal,
             )
@@ -3813,7 +3859,7 @@ impl TsEngineMessage for crate::interaction::PlaceBlockRequested {
     }
 }
 
-struct BreakBlockRequestedUpdate {
+pub(crate) struct BreakBlockRequestedUpdate {
     player_id: u64,
     pos: BlockPos,
 }
@@ -3821,8 +3867,6 @@ struct BreakBlockRequestedUpdate {
 impl TsEngineMessage for crate::interaction::BreakBlockRequested {
     type View = BreakBlockRequestedTs;
     type Update = BreakBlockRequestedUpdate;
-
-    const NAME: &'static str = "BreakBlockRequested";
 
     fn encode(message: &Self, _world: &World) -> Result<Vec<u8>, String> {
         Ok(encode_engine_view(&BreakBlockRequestedTs {
@@ -3846,7 +3890,7 @@ impl TsEngineMessage for crate::interaction::BreakBlockRequested {
         let changed =
             record.payload().player_id != update.player_id || record.payload().pos != update.pos;
         let payload = if changed {
-            record.mutate(
+            record.mutate_with(
                 "ts:update_system",
                 crate::message_intercept::Priority::Normal,
             )
@@ -3858,7 +3902,7 @@ impl TsEngineMessage for crate::interaction::BreakBlockRequested {
     }
 }
 
-struct UseBlockRequestedData {
+pub(crate) struct UseBlockRequestedData {
     player_id: i64,
     x: i32,
     y: i32,
@@ -3924,8 +3968,6 @@ impl TsEngineMessage for crate::interaction::UseBlockRequested {
     type View = UseBlockRequestedTs;
     type Update = UseBlockRequestedData;
 
-    const NAME: &'static str = "UseBlockRequested";
-
     fn encode(message: &Self, _world: &World) -> Result<Vec<u8>, String> {
         encode_use_block_payload(&UseBlockRequestedData {
             player_id: message.player_id as i64,
@@ -3947,7 +3989,7 @@ impl TsEngineMessage for crate::interaction::UseBlockRequested {
         let changed =
             current.player_id != player_id || current.pos != pos || current.action != update.action;
         let payload = if changed {
-            record.mutate(
+            record.mutate_with(
                 "ts:update_system",
                 crate::message_intercept::Priority::Normal,
             )
@@ -3995,10 +4037,10 @@ impl TsEngineMessage for crate::interaction::UseBlockRequested {
     }
 }
 
+#[derive(Clone, Copy)]
 struct EngineInterceptBridge {
     name: &'static str,
     view_size: usize,
-    register_schema: fn(&mut TsSchemaRegistry) -> Result<(), String>,
     to_runtime_payload: fn(&[u8], &tesjit::runtime::TesjitRuntime) -> Result<Vec<u8>, String>,
     from_runtime_payload: fn(&[u8], &tesjit::runtime::TesjitRuntime) -> Result<Vec<u8>, String>,
     stage: fn(&mut World, &TsRuntime),
@@ -4010,7 +4052,6 @@ impl EngineInterceptBridge {
         Self {
             name: M::NAME,
             view_size: std::mem::size_of::<M::View>(),
-            register_schema: register_engine_message_schema::<M>,
             to_runtime_payload: M::to_runtime_payload,
             from_runtime_payload: M::from_runtime_payload,
             stage: stage_engine_message::<M>,
@@ -4019,6 +4060,9 @@ impl EngineInterceptBridge {
     }
 }
 
+#[derive(Resource, Default)]
+struct EngineInterceptBridgeRegistry(Vec<EngineInterceptBridge>);
+
 fn register_engine_message_schema<M: TsEngineMessage>(
     schemas: &mut TsSchemaRegistry,
 ) -> Result<(), String> {
@@ -4026,7 +4070,7 @@ fn register_engine_message_schema<M: TsEngineMessage>(
 }
 
 fn stage_engine_message<M: TsEngineMessage>(world: &mut World, runtime: &TsRuntime) {
-    let Some(inbox) = world.get_resource::<crate::message_intercept::InterceptInbox<M>>() else {
+    let Some(inbox) = world.get_resource::<crate::message_intercept::IMessageInbox<M>>() else {
         return;
     };
     let payloads = match inbox
@@ -4053,7 +4097,7 @@ fn apply_engine_message<M: TsEngineMessage>(world: &mut World, runtime: &TsRunti
         .iter()
         .map(|result| M::decode(&result.payload, world))
         .collect::<Vec<_>>();
-    let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::InterceptInbox<M>>()
+    let Some(mut inbox) = world.get_resource_mut::<crate::message_intercept::IMessageInbox<M>>()
     else {
         return;
     };
@@ -4080,12 +4124,12 @@ fn apply_engine_message<M: TsEngineMessage>(world: &mut World, runtime: &TsRunti
             ),
         }
         match result.status {
-            1 => record.set_status(
+            1 => record.set_status_with(
                 crate::message_intercept::MessageStatus::Handled,
                 "ts:update_system",
                 crate::message_intercept::Priority::Normal,
             ),
-            2 => record.set_status(
+            2 => record.set_status_with(
                 crate::message_intercept::MessageStatus::Canceled,
                 "ts:update_system",
                 crate::message_intercept::Priority::Normal,
@@ -4095,29 +4139,60 @@ fn apply_engine_message<M: TsEngineMessage>(world: &mut World, runtime: &TsRunti
     }
 }
 
-const ENGINE_INTERCEPT_BRIDGES: &[EngineInterceptBridge] = &[
-    EngineInterceptBridge::new::<crate::interaction::PlaceBlockRequested>(),
-    EngineInterceptBridge::new::<crate::interaction::BreakBlockRequested>(),
-    EngineInterceptBridge::new::<crate::interaction::UseBlockRequested>(),
-];
-
-pub(crate) fn register_engine_message_schemas(
-    schemas: &mut TsSchemaRegistry,
-) -> Result<(), String> {
-    for bridge in ENGINE_INTERCEPT_BRIDGES {
-        (bridge.register_schema)(schemas)?;
+pub(crate) fn register_engine_intercept_bridge<M: TsEngineMessage>(world: &mut World) {
+    world.init_resource::<EngineInterceptBridgeRegistry>();
+    let mut registry = world.resource_mut::<EngineInterceptBridgeRegistry>();
+    if !registry.0.iter().any(|bridge| bridge.name == M::NAME) {
+        registry.0.push(EngineInterceptBridge::new::<M>());
     }
-    Ok(())
 }
 
-fn stage_engine_intercept_messages(world: &mut World, runtime: &TsRuntime) {
-    for bridge in ENGINE_INTERCEPT_BRIDGES {
+/// Explicit list of engine IMessage types exposed to the TS bridge.
+///
+/// Adding a new TS-interceptable engine message requires:
+/// - `impl TsEngineMessage for M` (schema/codec/apply) in this module
+/// - add `M` to this single list
+/// - register the IMessage + default handler in the owning server system
+///
+/// This keeps exposure opt-in (ADR-0004) while avoiding duplicate schema/bridge
+/// registration blocks.
+macro_rules! ts_engine_messages {
+    ($($ty:path),+ $(,)?) => {
+        pub(crate) fn register_engine_message_schemas(
+            schemas: &mut TsSchemaRegistry,
+        ) -> Result<(), String> {
+            $( register_engine_message_schema::<$ty>(schemas)?; )+
+            Ok(())
+        }
+
+        pub(crate) fn register_engine_intercept_bridges(world: &mut World) {
+            $( register_engine_intercept_bridge::<$ty>(world); )+
+        }
+    };
+}
+
+ts_engine_messages!(
+    crate::interaction::PlaceBlockRequested,
+    crate::interaction::BreakBlockRequested,
+    crate::interaction::UseBlockRequested,
+);
+
+fn stage_engine_intercept_messages(
+    world: &mut World,
+    runtime: &TsRuntime,
+    bridges: &[EngineInterceptBridge],
+) {
+    for bridge in bridges {
         (bridge.stage)(world, runtime);
     }
 }
 
-fn apply_engine_intercept_results(world: &mut World, runtime: &TsRuntime) {
-    for bridge in ENGINE_INTERCEPT_BRIDGES {
+fn apply_engine_intercept_results(
+    world: &mut World,
+    runtime: &TsRuntime,
+    bridges: &[EngineInterceptBridge],
+) {
+    for bridge in bridges {
         (bridge.apply)(world, runtime);
     }
 }
@@ -4126,6 +4201,7 @@ fn stage_shared_engine_messages(
     m: &TsMod,
     system_name: &str,
     shared: &HashMap<String, Vec<EngineMsgResult>>,
+    bridges: &[EngineInterceptBridge],
 ) -> Result<Vec<String>, String> {
     let runtime = m.compiled.runtime();
     let mut prepared = Vec::new();
@@ -4133,23 +4209,26 @@ fn stage_shared_engine_messages(
         let Some(records) = shared.get(&name) else {
             continue;
         };
-        let Some(bridge) = ENGINE_INTERCEPT_BRIDGES
-            .iter()
-            .find(|bridge| bridge.name == name)
-        else {
+        let Some(bridge) = bridges.iter().find(|bridge| bridge.name == name) else {
             continue;
         };
         let payloads = records
             .iter()
-            .map(|record| (bridge.to_runtime_payload)(&record.payload, &runtime))
+            .map(|record| {
+                (bridge.to_runtime_payload)(&record.payload, &runtime)
+                    .map(|payload| (payload, record.status))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         prepared.push((name, payloads));
     }
     let mut staged = Vec::with_capacity(prepared.len());
     for (name, payloads) in prepared {
         runtime.reset_msg_inbox(&name);
-        for payload in payloads {
-            runtime.push_msg_inbox_record(&name, payload);
+        for (payload, status) in payloads {
+            let context = runtime.push_msg_inbox_record(&name, payload);
+            unsafe {
+                (*context).status = status;
+            }
         }
         staged.push(name);
     }
@@ -4160,16 +4239,14 @@ fn collect_shared_engine_results(
     m: &TsMod,
     names: &[String],
     shared: &mut HashMap<String, Vec<EngineMsgResult>>,
+    bridges: &[EngineInterceptBridge],
 ) -> Result<(), String> {
     let runtime = m.compiled.runtime();
     for name in names {
         let Some(records) = shared.get_mut(name) else {
             continue;
         };
-        let Some(bridge) = ENGINE_INTERCEPT_BRIDGES
-            .iter()
-            .find(|bridge| bridge.name == name)
-        else {
+        let Some(bridge) = bridges.iter().find(|bridge| bridge.name == name) else {
             continue;
         };
         let statuses = runtime.msg_inbox_statuses(name);
@@ -4202,6 +4279,10 @@ fn collect_shared_engine_results(
 /// any request is applied, so JIT code can never outlive it.
 pub fn ts_tick_system(world: &mut World) {
     let positions = player_positions(world);
+    let bridges = world
+        .get_resource::<EngineInterceptBridgeRegistry>()
+        .map(|registry| registry.0.clone())
+        .unwrap_or_default();
     let Some(mut runtime) = world.remove_resource::<TsRuntime>() else {
         return;
     };
@@ -4327,10 +4408,9 @@ pub fn ts_tick_system(world: &mut World) {
     install_resources(res_slots);
     reset_commands();
 
-    // Bridge engine-owned intercept messages into TS MessageReader inboxes.
-    stage_engine_intercept_messages(world, &runtime);
-    runtime.tick_ecs(&positions, world_ptr, &rows.players, world);
-    apply_engine_intercept_results(world, &runtime);
+    stage_engine_intercept_messages(world, &runtime, &bridges);
+    runtime.tick_ecs_with_bridges(&positions, world_ptr, &rows.players, world, &bridges);
+    apply_engine_intercept_results(world, &runtime, &bridges);
 
     // Q2: structural commands commit at end of tick.
     flush_commands();
@@ -4395,8 +4475,8 @@ pub(crate) fn ts_drain_system(
     commands: Commands,
     world: ResMut<ChunkWorld>,
     registry: Res<crate::entities::EntityRegistry>,
-    spawns: MessageWriter<crate::entities::SpawnEntityRequest>,
-    despawns: MessageWriter<crate::entities::DespawnEntityRequest>,
+    spawns: crate::message_intercept::IMessageWriter<crate::entities::SpawnEntityRequest>,
+    despawns: crate::message_intercept::IMessageWriter<crate::entities::DespawnEntityRequest>,
     outgoing: MessageWriter<crate::net::OutgoingPacket>,
     loaded_by: Query<(&crate::Player, &crate::chunks::ChunkRenderState)>,
     blocks: Res<crate::blocks::ServerBlocks>,
@@ -4404,7 +4484,9 @@ pub(crate) fn ts_drain_system(
     mut inventories: Query<&mut crate::Inventory>,
     mut hotbar_log: ResMut<crate::inventory_sync::HotbarSyncLog>,
     mut ui_state: ResMut<crate::ui_state::UiStateStore>,
-    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
+    mut inv_changed: crate::message_intercept::IMessageWriter<
+        crate::inventory_sync::InventoryChanged,
+    >,
 ) {
     let outbox = runtime.outbox();
     let requests = outbox
@@ -4439,29 +4521,32 @@ pub(crate) fn ts_drain_system(
 // matches `EVENTS` above.
 
 pub fn ts_forward_join(
-    mut events: MessageReader<crate::events::PlayerJoined>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::events::PlayerJoined>>,
     runtime: Res<TsRuntime>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         runtime.dispatch("player_join", &[HostArg::Str(ev.0.to_string())]);
     }
 }
 
 pub fn ts_forward_leave(
-    mut events: MessageReader<crate::events::PlayerLeaved>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::events::PlayerLeaved>>,
     runtime: Res<TsRuntime>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         runtime.dispatch("player_leave", &[HostArg::Str(ev.0.to_string())]);
     }
 }
 
 pub fn ts_forward_place_block(
-    mut events: MessageReader<crate::interaction::PlaceBlockRequested>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::interaction::PlaceBlockRequested>>,
     runtime: Res<TsRuntime>,
     blocks: Res<crate::blocks::ServerBlocks>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         // TS mods still speak numeric ids; resolve the name through the
         // registry (-1 when unknown, which can only happen if the request
         // itself was already rejected for the same reason).
@@ -4480,10 +4565,11 @@ pub fn ts_forward_place_block(
 }
 
 pub fn ts_forward_break_block(
-    mut events: MessageReader<crate::interaction::BreakBlockRequested>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::interaction::BreakBlockRequested>>,
     runtime: Res<TsRuntime>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         // `kind` is not part of the break event (a mod can read the block it
         // replaced with `get_block`); the slot stays so both block events share
         // one handler shape.
@@ -4501,10 +4587,11 @@ pub fn ts_forward_break_block(
 }
 
 pub fn ts_forward_select_hotbar(
-    mut events: MessageReader<crate::interaction::SelectHotbarRequested>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::interaction::SelectHotbarRequested>>,
     runtime: Res<TsRuntime>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         runtime.dispatch(
             "select_hotbar",
             &[
@@ -4516,10 +4603,11 @@ pub fn ts_forward_select_hotbar(
 }
 
 pub fn ts_forward_ui_action(
-    mut events: MessageReader<crate::ui::UiActionRequested>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::ui::UiActionRequested>>,
     runtime: Res<TsRuntime>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         runtime.dispatch(
             "ui_action",
             &[
@@ -4534,10 +4622,11 @@ pub fn ts_forward_ui_action(
 }
 
 pub fn ts_forward_keybind_action(
-    mut events: MessageReader<crate::events::KeybindActionRequested>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::events::KeybindActionRequested>>,
     runtime: Res<TsRuntime>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         let pressed = matches!(ev.state, exsolis_common::KeybindState::Pressed);
         let dispatch_started = std::time::Instant::now();
         debug!(
@@ -4571,10 +4660,11 @@ pub fn ts_forward_keybind_action(
 }
 
 pub fn ts_forward_creative_give(
-    mut events: MessageReader<crate::events::CreativeGiveRequested>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::events::CreativeGiveRequested>>,
     runtime: Res<TsRuntime>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         runtime.dispatch(
             "creative_give",
             &[
@@ -4586,10 +4676,11 @@ pub fn ts_forward_creative_give(
 }
 
 pub fn ts_forward_inventory_changed(
-    mut events: MessageReader<crate::inventory_sync::InventoryChanged>,
+    events: Res<crate::message_intercept::IMessageInbox<crate::inventory_sync::InventoryChanged>>,
     runtime: Res<TsRuntime>,
 ) {
-    for ev in events.read() {
+    for record in events.iter() {
+        let ev = record.payload();
         runtime.dispatch(
             "inventory_changed",
             &[HostArg::Str(ev.player_id.to_string())],
@@ -4669,8 +4760,14 @@ mod tests {
         dir
     }
 
+    fn register_test_engine_intercept_bridges(world: &mut World) {
+        register_engine_intercept_bridges(world);
+    }
+
     fn positions() -> HashMap<String, (f32, f32, f32)> {
-        [("1".to_owned(), (1.0f32, 2.0f32, 3.0f32))].into_iter().collect()
+        [("1".to_owned(), (1.0f32, 2.0f32, 3.0f32))]
+            .into_iter()
+            .collect()
     }
 
     /// Compile a Rust fixture with `rustc -g` and export `Row` through
@@ -4779,7 +4876,7 @@ mod tests {
         world.register_component::<crate::movement::PlayerLook>();
         world.register_component::<PlayerPosition>();
         let schemas = crate::ts_ecs::server_ts_schemas().unwrap();
-        let registry = ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
+        let registry = crate::ts_ecs::ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
         let layouts: HashMap<_, _> = registry
             .layouts()
             .map(|(name, layout)| (name.to_owned(), Arc::clone(layout)))
@@ -4804,48 +4901,39 @@ mod tests {
                 "use_block_probe.ts",
                 r#"
                 import type { UseBlockRequested } from "exsolis";
-                export function rewrite_use(use: MessageReader<UseBlockRequested>): void {
+                export function cancel_use(use: IMessageReader<UseBlockRequested, Early>): void {
                   for (const msg of use) {
                     msg.set_status(MessageStatus.Canceled);
+                  }
+                }
+                export function final_use(use: IMessageReader<UseBlockRequested, Final>): void {
+                  for (const msg of use) {
                     const data = msg.mutate();
                     data.action = "close";
                   }
                 }
-                export default {
-                  messages: [UseBlockRequested],
-                  update: rewrite_use,
-                  intercept: [
-                    { system: rewrite_use, message: "UseBlockRequested", priority: Priority.Normal }
-                  ]
-                };
+                export default [cancel_use, final_use];
                 "#,
             ),
         ]);
         let mut world = World::new();
         let schemas = crate::ts_ecs::server_ts_schemas().unwrap();
-        let registry = ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
+        let registry = crate::ts_ecs::ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
         registry.write_declarations(&dir).unwrap();
 
-        let declarations =
-            std::fs::read_to_string(dir.join("exsolis.generated.d.ts")).unwrap();
-        let checked_in_declarations = include_str!("../../mods/exsolis.generated.d.ts");
-        assert_eq!(
-            declarations
-                .split_once("declare module \"exsolis\" {")
-                .unwrap()
-                .1
-                .trim(),
-            checked_in_declarations
-                .split_once("declare module \"exsolis\" {")
-                .unwrap()
-                .1
-                .trim()
-        );
+        let declaration_path = dir.join("exsolis.d.ts");
+        let declarations = std::fs::read_to_string(&declaration_path).unwrap();
+        assert!(declarations.starts_with(include_str!("../../mods/exsolis.d.ts")));
         assert!(declarations.contains("declare module \"exsolis\""));
         assert!(declarations.contains("export interface PlaceBlockRequested"));
         assert!(declarations.contains("export interface BreakBlockRequested"));
         assert!(declarations.contains("export interface UseBlockRequested"));
         assert!(declarations.contains("action: string"));
+        registry.write_declarations(&dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(declaration_path).unwrap(),
+            declarations
+        );
 
         let mut runtime = TsRuntime::with_root(dir.clone());
         let probe_path = dir.join("use_block_probe.ts");
@@ -4866,17 +4954,33 @@ mod tests {
             .iter()
             .find(|mod_runtime| mod_runtime.name.ends_with("use_block_probe.ts"))
             .unwrap();
-        assert!(use_mod
-            .compiled
-            .systems()
-            .iter()
-            .any(|system| system.fn_name == "rewrite_use" && system.stage == "update"));
+        assert!(
+            use_mod
+                .compiled
+                .systems()
+                .iter()
+                .any(|system| system.fn_name == "cancel_use" && system.stage == "update")
+        );
         assert_eq!(
-            system_read_message_names(use_mod, "rewrite_use"),
+            system_read_message_names(use_mod, "cancel_use"),
             vec!["UseBlockRequested"]
         );
+        assert_eq!(
+            system_read_message_names(use_mod, "final_use"),
+            vec!["UseBlockRequested"]
+        );
+        assert!(use_mod.compiled.intercepts().iter().any(|intercept| {
+            intercept.system_name == "cancel_use"
+                && intercept.message == "UseBlockRequested"
+                && intercept.priority == tesjit::hir::Priority::Early
+        }));
+        assert!(use_mod.compiled.intercepts().iter().any(|intercept| {
+            intercept.system_name == "final_use"
+                && intercept.message == "UseBlockRequested"
+                && intercept.priority == tesjit::hir::Priority::Final
+        }));
 
-        let mut place_inbox = crate::message_intercept::InterceptInbox::<
+        let mut place_inbox = crate::message_intercept::IMessageInbox::<
             crate::interaction::PlaceBlockRequested,
         >::default();
         place_inbox
@@ -4891,7 +4995,7 @@ mod tests {
             ));
         world.insert_resource(place_inbox);
 
-        let mut break_inbox = crate::message_intercept::InterceptInbox::<
+        let mut break_inbox = crate::message_intercept::IMessageInbox::<
             crate::interaction::BreakBlockRequested,
         >::default();
         break_inbox
@@ -4904,8 +5008,9 @@ mod tests {
             ));
         world.insert_resource(break_inbox);
 
-        let mut use_inbox =
-            crate::message_intercept::InterceptInbox::<crate::interaction::UseBlockRequested>::default();
+        let mut use_inbox = crate::message_intercept::IMessageInbox::<
+            crate::interaction::UseBlockRequested,
+        >::default();
         use_inbox
             .records
             .push(crate::message_intercept::InterceptContext::new(
@@ -4918,6 +5023,7 @@ mod tests {
         world.insert_resource(use_inbox);
         world.insert_resource(runtime);
 
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
         let runtime_statuses = world
@@ -4932,34 +5038,46 @@ mod tests {
         assert_eq!(runtime_statuses, vec![2]);
 
         let place_status = world
-            .resource::<crate::message_intercept::InterceptInbox<
+            .resource::<crate::message_intercept::IMessageInbox<
                 crate::interaction::PlaceBlockRequested,
             >>()
             .records[0]
             .status();
         let break_status = world
-            .resource::<crate::message_intercept::InterceptInbox<
+            .resource::<crate::message_intercept::IMessageInbox<
                 crate::interaction::BreakBlockRequested,
             >>()
             .records[0]
             .status();
         let use_action = &world
-            .resource::<crate::message_intercept::InterceptInbox<
+            .resource::<crate::message_intercept::IMessageInbox<
                 crate::interaction::UseBlockRequested,
             >>()
             .records[0]
             .payload()
             .action;
         let use_status = world
-            .resource::<crate::message_intercept::InterceptInbox<
+            .resource::<crate::message_intercept::IMessageInbox<
                 crate::interaction::UseBlockRequested,
             >>()
             .records[0]
             .status();
-        assert_eq!(place_status, crate::message_intercept::MessageStatus::Canceled);
-        assert_eq!(break_status, crate::message_intercept::MessageStatus::Canceled);
-        assert_eq!(use_status, crate::message_intercept::MessageStatus::Canceled);
-        assert_eq!(use_action, "close");
+        assert_eq!(
+            place_status,
+            crate::message_intercept::MessageStatus::Canceled
+        );
+        assert_eq!(
+            break_status,
+            crate::message_intercept::MessageStatus::Canceled
+        );
+        assert_eq!(
+            use_status,
+            crate::message_intercept::MessageStatus::Canceled
+        );
+        assert_eq!(
+            use_action, "open",
+            "Final readers must skip canceled messages"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4993,7 +5111,7 @@ mod tests {
         let entity = world.spawn(SchemaFixture { amount: 2.5 }).id();
         let mut schemas = TsSchemaRegistry::default();
         schemas.register::<SchemaFixture>().unwrap();
-        let registry = ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
+        let registry = crate::ts_ecs::ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
         let dir = mods_dir(&[(
             "schema.ts",
             r#"
@@ -5143,7 +5261,7 @@ mod tests {
             "#,
         )]);
         registry.write_declarations(&dir).unwrap();
-        let declarations = std::fs::read_to_string(dir.join("exsolis.generated.d.ts")).unwrap();
+        let declarations = std::fs::read_to_string(dir.join("exsolis.d.ts")).unwrap();
         assert!(declarations.contains("interface QueryFixture"));
         assert!(declarations.contains("amount: f64;"));
         let compilation = compile_mod(&dir.join("query.ts"), Some(&registry));
@@ -5292,7 +5410,7 @@ mod tests {
         schemas.register::<SpawnFixture>().unwrap();
         schemas.register::<SpawnMarker>().unwrap();
         schemas.register::<RuntimeConfig>().unwrap();
-        let registry = ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
+        let registry = crate::ts_ecs::ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
         let dir = mods_dir(&[
             (
                 "a-spawner.ts",
@@ -5352,7 +5470,8 @@ mod tests {
 
     #[test]
     fn legacy_position_writeback_does_not_replay_unchanged_snapshot_rows() {
-        let snapshot: HashMap<String, (f32, f32, f32)> = [("7".to_owned(), (1.0, 2.0, 3.0))].into_iter().collect();
+        let snapshot: HashMap<String, (f32, f32, f32)> =
+            [("7".to_owned(), (1.0, 2.0, 3.0))].into_iter().collect();
         let mut world = World::new();
         let entity = world
             .spawn((
@@ -5697,12 +5816,19 @@ mod tests {
             let m = &runtime.mods[0];
             let pending = m.pending_messages.lock().unwrap();
             let out = pending.get("M").cloned().unwrap_or_default();
-            assert_eq!(out.len(), 1, "writer output should be queued for next dispatch");
+            assert_eq!(
+                out.len(),
+                1,
+                "writer output should be queued for next dispatch"
+            );
             let written = i64::from_le_bytes(out[0][0..8].try_into().unwrap());
             assert_eq!(written, 7);
         }
         // Inbox was cleared for tick 1 frame; reader saw nothing to mutate.
-        assert_eq!(runtime.mods[0].compiled.runtime().msg_inbox_statuses("M"), Vec::<i32>::new());
+        assert_eq!(
+            runtime.mods[0].compiled.runtime().msg_inbox_statuses("M"),
+            Vec::<i32>::new()
+        );
 
         // Tick 2: pending delivered into inbox; reader mutates/status/attaches/gets.
         runtime.tick(&positions(), std::ptr::null(), &rows.players);
@@ -5713,7 +5839,10 @@ mod tests {
         assert_eq!(statuses, vec![1], "status must be Handled and terminal");
         let payload_ptr = m.compiled.runtime().msg_ctx_payload_ptr("M", 0).unwrap();
         let v = unsafe { *(payload_ptr as *const i64) };
-        assert_eq!(v, 50, "mutate + get<Tag>().unwrap().x should update payload");
+        assert_eq!(
+            v, 50,
+            "mutate + get<Tag>().unwrap().x should update payload"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -5754,28 +5883,38 @@ mod tests {
         assert_eq!(runtime.mods.len(), 1);
 
         let mut world = World::new();
-        world.insert_resource(crate::message_intercept::InterceptInbox::<crate::interaction::PlaceBlockRequested>::default());
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
+            crate::interaction::PlaceBlockRequested,
+        >::default());
         {
-            let mut inbox = world
-                .resource_mut::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>();
-            inbox.records.push(crate::message_intercept::InterceptContext::new(
-                crate::interaction::PlaceBlockRequested {
-                    player_id: 7,
-                    pos: exsolis_common::BlockPos::new(1, 2, 3),
-                    kind: "exsolis:stone".to_string(),
-                    face: exsolis_common::Face::Top,
-                },
-            ));
+            let mut inbox =
+                world.resource_mut::<crate::message_intercept::IMessageInbox<
+                    crate::interaction::PlaceBlockRequested,
+                >>();
+            inbox
+                .records
+                .push(crate::message_intercept::InterceptContext::new(
+                    crate::interaction::PlaceBlockRequested {
+                        player_id: 7,
+                        pos: exsolis_common::BlockPos::new(1, 2, 3),
+                        kind: "exsolis:stone".to_string(),
+                        face: exsolis_common::Face::Top,
+                    },
+                ));
         }
         world.insert_resource(runtime);
 
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
         let inbox = world
-            .resource::<crate::message_intercept::InterceptInbox<crate::interaction::PlaceBlockRequested>>();
+            .resource::<crate::message_intercept::IMessageInbox<crate::interaction::PlaceBlockRequested>>();
         assert_eq!(inbox.records.len(), 1);
         let rec = &inbox.records[0];
-        assert_eq!(rec.status(), crate::message_intercept::MessageStatus::Handled);
+        assert_eq!(
+            rec.status(),
+            crate::message_intercept::MessageStatus::Handled
+        );
         assert_eq!(rec.payload().pos.x, 11);
         assert_eq!(rec.payload().pos.y, 22);
         assert_eq!(rec.payload().pos.z, 33);
@@ -5818,30 +5957,37 @@ mod tests {
         assert_eq!(runtime.mods.len(), 1);
 
         let mut world = World::new();
-        world.insert_resource(crate::message_intercept::InterceptInbox::<
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
             crate::interaction::BreakBlockRequested,
         >::default());
         {
-            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
-                crate::interaction::BreakBlockRequested,
-            >>();
-            inbox.records.push(crate::message_intercept::InterceptContext::new(
-                crate::interaction::BreakBlockRequested {
-                    player_id: 9,
-                    pos: exsolis_common::BlockPos::new(10, 20, 30),
-                },
-            ));
+            let mut inbox =
+                world.resource_mut::<crate::message_intercept::IMessageInbox<
+                    crate::interaction::BreakBlockRequested,
+                >>();
+            inbox
+                .records
+                .push(crate::message_intercept::InterceptContext::new(
+                    crate::interaction::BreakBlockRequested {
+                        player_id: 9,
+                        pos: exsolis_common::BlockPos::new(10, 20, 30),
+                    },
+                ));
         }
         world.insert_resource(runtime);
 
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
-        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+        let inbox = world.resource::<crate::message_intercept::IMessageInbox<
             crate::interaction::BreakBlockRequested,
         >>();
         assert_eq!(inbox.records.len(), 1);
         let rec = &inbox.records[0];
-        assert_eq!(rec.status(), crate::message_intercept::MessageStatus::Handled);
+        assert_eq!(
+            rec.status(),
+            crate::message_intercept::MessageStatus::Handled
+        );
         assert_eq!(rec.payload().pos.x, 15);
         assert_eq!(rec.payload().pos.y, 26);
         assert_eq!(rec.payload().pos.z, 37);
@@ -5887,44 +6033,51 @@ mod tests {
 
         let mut world = World::new();
         // Place inbox present but TS produces no PlaceBlock results (no PlaceBlock handler).
-        world.insert_resource(crate::message_intercept::InterceptInbox::<
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
             crate::interaction::PlaceBlockRequested,
         >::default());
         {
-            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
-                crate::interaction::PlaceBlockRequested,
-            >>();
-            inbox.records.push(crate::message_intercept::InterceptContext::new(
-                crate::interaction::PlaceBlockRequested {
-                    player_id: 1,
-                    pos: exsolis_common::BlockPos::new(1, 2, 3),
-                    kind: "exsolis:stone".to_string(),
-                    face: exsolis_common::Face::Top,
-                },
-            ));
+            let mut inbox =
+                world.resource_mut::<crate::message_intercept::IMessageInbox<
+                    crate::interaction::PlaceBlockRequested,
+                >>();
+            inbox
+                .records
+                .push(crate::message_intercept::InterceptContext::new(
+                    crate::interaction::PlaceBlockRequested {
+                        player_id: 1,
+                        pos: exsolis_common::BlockPos::new(1, 2, 3),
+                        kind: "exsolis:stone".to_string(),
+                        face: exsolis_common::Face::Top,
+                    },
+                ));
         }
         // Break inbox present and will be canceled by TS.
-        world.insert_resource(crate::message_intercept::InterceptInbox::<
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
             crate::interaction::BreakBlockRequested,
         >::default());
         {
-            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
-                crate::interaction::BreakBlockRequested,
-            >>();
-            inbox.records.push(crate::message_intercept::InterceptContext::new(
-                crate::interaction::BreakBlockRequested {
-                    player_id: 9,
-                    pos: exsolis_common::BlockPos::new(10, 20, 30),
-                },
-            ));
+            let mut inbox =
+                world.resource_mut::<crate::message_intercept::IMessageInbox<
+                    crate::interaction::BreakBlockRequested,
+                >>();
+            inbox
+                .records
+                .push(crate::message_intercept::InterceptContext::new(
+                    crate::interaction::BreakBlockRequested {
+                        player_id: 9,
+                        pos: exsolis_common::BlockPos::new(10, 20, 30),
+                    },
+                ));
         }
         // Intentionally do NOT insert UseBlockRequested inbox (missing inbox must not block others).
 
         world.insert_resource(runtime);
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
         // Place was not handled by TS (no results) - status remains Pass/default.
-        let place_inbox = world.resource::<crate::message_intercept::InterceptInbox<
+        let place_inbox = world.resource::<crate::message_intercept::IMessageInbox<
             crate::interaction::PlaceBlockRequested,
         >>();
         assert_eq!(place_inbox.records.len(), 1);
@@ -5935,7 +6088,7 @@ mod tests {
         assert_eq!(place_inbox.records[0].payload().pos.x, 1);
 
         // Break must be propagated even though place had no TS results.
-        let break_inbox = world.resource::<crate::message_intercept::InterceptInbox<
+        let break_inbox = world.resource::<crate::message_intercept::IMessageInbox<
             crate::interaction::BreakBlockRequested,
         >>();
         assert_eq!(break_inbox.records.len(), 1);
@@ -5953,8 +6106,12 @@ mod tests {
     }
 
     #[test]
-    fn engine_intercept_bridge_registry_is_declarative() {
-        let names: Vec<&str> = ENGINE_INTERCEPT_BRIDGES.iter().map(|b| b.name).collect();
+    fn interaction_plugin_registers_ts_bridges_for_imessages() {
+        let mut app = App::new();
+        app.add_plugins(bevy_internal::MinimalPlugins)
+            .add_plugins(crate::interaction::InteractionPlugin);
+        let bridges = &app.world().resource::<EngineInterceptBridgeRegistry>().0;
+        let names: Vec<&str> = bridges.iter().map(|bridge| bridge.name).collect();
         assert_eq!(
             names,
             vec![
@@ -6010,27 +6167,31 @@ mod tests {
         assert_eq!(runtime.mods.len(), 1);
 
         let mut world = World::new();
-        world.insert_resource(crate::message_intercept::InterceptInbox::<
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
             crate::interaction::PlaceBlockRequested,
         >::default());
         {
-            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
-                crate::interaction::PlaceBlockRequested,
-            >>();
-            inbox.records.push(crate::message_intercept::InterceptContext::new(
-                crate::interaction::PlaceBlockRequested {
-                    player_id: 7,
-                    pos: exsolis_common::BlockPos::new(1, 2, 3),
-                    kind: "exsolis:stone".to_string(),
-                    face: exsolis_common::Face::Top,
-                },
-            ));
+            let mut inbox =
+                world.resource_mut::<crate::message_intercept::IMessageInbox<
+                    crate::interaction::PlaceBlockRequested,
+                >>();
+            inbox
+                .records
+                .push(crate::message_intercept::InterceptContext::new(
+                    crate::interaction::PlaceBlockRequested {
+                        player_id: 7,
+                        pos: exsolis_common::BlockPos::new(1, 2, 3),
+                        kind: "exsolis:stone".to_string(),
+                        face: exsolis_common::Face::Top,
+                    },
+                ));
         }
         world.insert_resource(runtime);
 
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
-        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+        let inbox = world.resource::<crate::message_intercept::IMessageInbox<
             crate::interaction::PlaceBlockRequested,
         >>();
         assert_eq!(inbox.records.len(), 1);
@@ -6090,26 +6251,30 @@ mod tests {
         assert_eq!(runtime.mods.len(), 1);
 
         let mut world = World::new();
-        world.insert_resource(crate::message_intercept::InterceptInbox::<
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
             crate::interaction::PlaceBlockRequested,
         >::default());
         {
-            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
-                crate::interaction::PlaceBlockRequested,
-            >>();
-            inbox.records.push(crate::message_intercept::InterceptContext::new(
-                crate::interaction::PlaceBlockRequested {
-                    player_id: 7,
-                    pos: exsolis_common::BlockPos::new(1, 2, 3),
-                    kind: "exsolis:stone".to_string(),
-                    face: exsolis_common::Face::Top,
-                },
-            ));
+            let mut inbox =
+                world.resource_mut::<crate::message_intercept::IMessageInbox<
+                    crate::interaction::PlaceBlockRequested,
+                >>();
+            inbox
+                .records
+                .push(crate::message_intercept::InterceptContext::new(
+                    crate::interaction::PlaceBlockRequested {
+                        player_id: 7,
+                        pos: exsolis_common::BlockPos::new(1, 2, 3),
+                        kind: "exsolis:stone".to_string(),
+                        face: exsolis_common::Face::Top,
+                    },
+                ));
         }
         world.insert_resource(runtime);
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
-        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+        let inbox = world.resource::<crate::message_intercept::IMessageInbox<
             crate::interaction::PlaceBlockRequested,
         >>();
         let rec = &inbox.records[0];
@@ -6174,24 +6339,28 @@ mod tests {
         assert_eq!(runtime.mods.len(), 1);
 
         let mut world = World::new();
-        world.insert_resource(crate::message_intercept::InterceptInbox::<
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
             crate::interaction::BreakBlockRequested,
         >::default());
         {
-            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
-                crate::interaction::BreakBlockRequested,
-            >>();
-            inbox.records.push(crate::message_intercept::InterceptContext::new(
-                crate::interaction::BreakBlockRequested {
-                    player_id: 7,
-                    pos: exsolis_common::BlockPos::new(1, 2, 3),
-                },
-            ));
+            let mut inbox =
+                world.resource_mut::<crate::message_intercept::IMessageInbox<
+                    crate::interaction::BreakBlockRequested,
+                >>();
+            inbox
+                .records
+                .push(crate::message_intercept::InterceptContext::new(
+                    crate::interaction::BreakBlockRequested {
+                        player_id: 7,
+                        pos: exsolis_common::BlockPos::new(1, 2, 3),
+                    },
+                ));
         }
         world.insert_resource(runtime);
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
-        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+        let inbox = world.resource::<crate::message_intercept::IMessageInbox<
             crate::interaction::BreakBlockRequested,
         >>();
         let rec = &inbox.records[0];
@@ -6251,23 +6420,27 @@ mod tests {
         assert_eq!(runtime.mods.len(), 2);
 
         let mut world = World::new();
-        world.insert_resource(crate::message_intercept::InterceptInbox::<
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
             crate::interaction::PlaceBlockRequested,
         >::default());
         {
-            let mut inbox = world.resource_mut::<crate::message_intercept::InterceptInbox<
-                crate::interaction::PlaceBlockRequested,
-            >>();
-            inbox.records.push(crate::message_intercept::InterceptContext::new(
-                crate::interaction::PlaceBlockRequested {
-                    player_id: 7,
-                    pos: exsolis_common::BlockPos::new(1, 2, 3),
-                    kind: "exsolis:stone".to_string(),
-                    face: exsolis_common::Face::Top,
-                },
-            ));
+            let mut inbox =
+                world.resource_mut::<crate::message_intercept::IMessageInbox<
+                    crate::interaction::PlaceBlockRequested,
+                >>();
+            inbox
+                .records
+                .push(crate::message_intercept::InterceptContext::new(
+                    crate::interaction::PlaceBlockRequested {
+                        player_id: 7,
+                        pos: exsolis_common::BlockPos::new(1, 2, 3),
+                        kind: "exsolis:stone".to_string(),
+                        face: exsolis_common::Face::Top,
+                    },
+                ));
         }
         world.insert_resource(runtime);
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
         let out = {
@@ -6278,9 +6451,9 @@ mod tests {
         let trace: Vec<String> = out
             .into_iter()
             .filter_map(|r| match r {
-                ScriptRequest::BroadcastAction { id, payload_json, .. } if id == "trace" => {
-                    Some(payload_json)
-                }
+                ScriptRequest::BroadcastAction {
+                    id, payload_json, ..
+                } if id == "trace" => Some(payload_json),
                 _ => None,
             })
             .collect();
@@ -6512,11 +6685,11 @@ mod tests {
         assert_eq!(runtime.mods.len(), 2);
 
         let mut world = World::new();
-        world.insert_resource(crate::message_intercept::InterceptInbox::<
+        world.insert_resource(crate::message_intercept::IMessageInbox::<
             crate::interaction::PlaceBlockRequested,
         >::default());
         world
-            .resource_mut::<crate::message_intercept::InterceptInbox<
+            .resource_mut::<crate::message_intercept::IMessageInbox<
                 crate::interaction::PlaceBlockRequested,
             >>()
             .records
@@ -6530,13 +6703,17 @@ mod tests {
             ));
         world.insert_resource(runtime);
 
+        super::register_engine_intercept_bridges(&mut world);
         ts_tick_system(&mut world);
 
-        let inbox = world.resource::<crate::message_intercept::InterceptInbox<
+        let inbox = world.resource::<crate::message_intercept::IMessageInbox<
             crate::interaction::PlaceBlockRequested,
         >>();
         let rec = &inbox.records[0];
-        assert_eq!(rec.status(), crate::message_intercept::MessageStatus::Canceled);
+        assert_eq!(
+            rec.status(),
+            crate::message_intercept::MessageStatus::Canceled
+        );
         assert_eq!(rec.payload().pos.x, 12);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -6798,7 +6975,7 @@ mod showcase_embers_test {
         schemas.register::<Ignited>().unwrap();
         schemas.register::<Firebreak>().unwrap();
         schemas.register::<FireState>().unwrap();
-        let registry = ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
+        let registry = crate::ts_ecs::ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
         assert!(registry.layouts().any(|(name, _)| name == "Flame"));
         assert!(registry.layouts().any(|(name, _)| name == "FireState"));
 
@@ -7144,4 +7321,95 @@ mod ui_action_parse_tests {
         assert_eq!(parse_ui_action_arg("right"), "");
         assert!(ui_action_is_right_str("right"));
     }
+
+    #[test]
+    fn ts_tick_system_applies_ts_canceled_place_and_break() {
+        use bevy_ecs::prelude::World;
+        use exsolis_common::BlockPos;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ts-msg-cancel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("cancel_place_break.ts"),
+            r#"
+            import type { PlaceBlockRequested, BreakBlockRequested } from "exsolis";
+            export function cancel_place(reqs: IMessageReader<PlaceBlockRequested, Early>): void {
+              for (const msg of reqs) { msg.set_status(MessageStatus.Canceled); }
+            }
+            export function cancel_break(reqs: IMessageReader<BreakBlockRequested, Early>): void {
+              for (const msg of reqs) { msg.set_status(MessageStatus.Canceled); }
+            }
+            export default [cancel_place, cancel_break];
+            "#,
+        )
+        .unwrap();
+
+        let mut world = World::new();
+        world.init_resource::<crate::ChunkWorld>();
+        world.init_resource::<crate::PlayerMap>();
+        world.init_resource::<crate::ui_state::UiStateStore>();
+        super::register_engine_intercept_bridges(&mut world);
+
+        world.init_resource::<crate::message_intercept::IMessageOutbox<crate::interaction::PlaceBlockRequested>>();
+        world.init_resource::<crate::message_intercept::IMessageInbox<crate::interaction::PlaceBlockRequested>>();
+        world.init_resource::<crate::message_intercept::IMessageDispatcher<crate::interaction::PlaceBlockRequested>>();
+        world.init_resource::<crate::message_intercept::IMessageOutbox<crate::interaction::BreakBlockRequested>>();
+        world.init_resource::<crate::message_intercept::IMessageInbox<crate::interaction::BreakBlockRequested>>();
+        world.init_resource::<crate::message_intercept::IMessageDispatcher<crate::interaction::BreakBlockRequested>>();
+
+        {
+            let mut place_inbox = world.resource_mut::<crate::message_intercept::IMessageInbox<
+                crate::interaction::PlaceBlockRequested,
+            >>();
+            place_inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::PlaceBlockRequested {
+                    player_id: 1,
+                    pos: BlockPos::new(0, 0, 0),
+                    kind: "exsolis:stone".to_owned(),
+                    face: exsolis_common::Face::Top,
+                },
+            ));
+        }
+        {
+            let mut break_inbox = world.resource_mut::<crate::message_intercept::IMessageInbox<
+                crate::interaction::BreakBlockRequested,
+            >>();
+            break_inbox.records.push(crate::message_intercept::InterceptContext::new(
+                crate::interaction::BreakBlockRequested {
+                    player_id: 1,
+                    pos: BlockPos::new(1, 2, 3),
+                },
+            ));
+        }
+
+        let schemas = crate::ts_ecs::server_ts_schemas().unwrap();
+        let registry = crate::ts_ecs::ComponentRegistry::from_world_with_schemas(&world, None, &schemas);
+        let mut runtime = super::TsRuntime::with_root(&dir);
+        runtime.reload_with_registry(Some(&registry));
+        assert_eq!(runtime.mods.len(), 1, "cancel_place_break mod should compile");
+        world.insert_resource(runtime);
+
+        super::ts_tick_system(&mut world);
+
+        let place = world.resource::<crate::message_intercept::IMessageInbox<
+            crate::interaction::PlaceBlockRequested,
+        >>();
+        assert_eq!(place.records.len(), 1);
+        assert_eq!(place.records[0].status(), crate::message_intercept::MessageStatus::Canceled);
+
+        let brk = world.resource::<crate::message_intercept::IMessageInbox<
+            crate::interaction::BreakBlockRequested,
+        >>();
+        assert_eq!(brk.records.len(), 1);
+        assert_eq!(brk.records[0].status(), crate::message_intercept::MessageStatus::Canceled);
+    }
 }
+

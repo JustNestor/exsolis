@@ -1262,7 +1262,8 @@ fn handle_ui_packets(
                                 &children_q,
                                 &mut existing,
                             );
-                            let mut old_defs: HashMap<String, &parse::WidgetDef> = HashMap::default();
+                            let mut old_defs: HashMap<String, &parse::WidgetDef> =
+                                HashMap::default();
                             flatten_defs_by_runtime_key(&old_eval, &mut old_defs);
                             let mut used: HashSet<Entity> = HashSet::new();
                             let content_key = old_eval.runtime_key.clone().unwrap_or_default();
@@ -1946,7 +1947,8 @@ fn handle_virtual_scroll_range_changes(
     children_q: Query<&bevy_ecs::hierarchy::Children>,
 ) {
     // Collect affected screens (edge-triggered by Changed<UiVirtualList>).
-    let mut affected: HashMap<String, Vec<(String, runtime::VirtualWindowHint)>> = HashMap::default();
+    let mut affected: HashMap<String, Vec<(String, runtime::VirtualWindowHint)>> =
+        HashMap::default();
     for (el, virt, computed, scroll_pos) in &changed {
         if !ui.runtimes.contains_key(&el.ui_id) {
             continue;

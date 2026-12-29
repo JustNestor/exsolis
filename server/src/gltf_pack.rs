@@ -14,8 +14,8 @@
 //! - v2.0 with external buffers/images: embedded into the BIN chunk.
 //!   `data:` URIs and anything else errors with a clear message.
 
-use std::path::{Path, PathBuf};
 use rustc_hash::FxHashMap as HashMap;
+use std::path::{Path, PathBuf};
 
 /// Bump when conversion output changes so stale artifacts regenerate.
 const CONVERTER_VERSION: u32 = 5;
@@ -423,8 +423,7 @@ fn convert_v1(doc: &serde_json::Value, dir: &Path) -> Result<(serde_json::Value,
     }
 
     // Samplers / textures.
-    let mut sampler_index: HashMap<&str, usize> =
-        HashMap::default();
+    let mut sampler_index: HashMap<&str, usize> = HashMap::default();
     let mut samplers_out = Vec::new();
     if let Some(samplers) = samplers_in {
         for (i, (name, s)) in samplers.iter().enumerate() {
@@ -683,8 +682,7 @@ fn convert_v2(doc: &serde_json::Value, dir: &Path) -> Result<(serde_json::Value,
     if let Some(images) = root.get("images").and_then(|v| v.as_array()).cloned() {
         let mut images_out = Vec::with_capacity(images.len());
         // Map old view index -> new view index for rebasing.
-        let mut view_remap: HashMap<usize, usize> =
-            HashMap::default();
+        let mut view_remap: HashMap<usize, usize> = HashMap::default();
         for img in &images {
             if let Some(uri) = img.get("uri").and_then(|v| v.as_str()) {
                 let data = read_sibling(dir, uri)?;

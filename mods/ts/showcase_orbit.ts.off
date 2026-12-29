@@ -9,7 +9,7 @@
 //         Bevy's table columns (no snapshot, no copy-back);
 //   * nested field writes (`pos.position.x = …`) through the `Vec3` layout
 //         that `ComponentRegistry::write_declarations` exports as
-//         `mods/exsolis.generated.d.ts`.
+//         `mods/exsolis.d.ts`.
 //
 // No trig builtins exist in the supported subset, so the orbit is built the
 // incremental way: the per-player (x, z) offset from the centre *is* the

@@ -1,12 +1,10 @@
 use std::{
-    
     net::{SocketAddr, UdpSocket},
     ops::{Deref, DerefMut},
     time::{Duration, SystemTime},
 };
 
 use bevy_app::{ScheduleRunnerPlugin, prelude::*};
-use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::prelude::*;
 use bevy_internal::MinimalPlugins;
 use bevy_log::{LogPlugin, prelude::*};
@@ -18,6 +16,7 @@ use bevy_renet::{
     },
     renet::{ConnectionConfig, DefaultChannel, ServerEvent},
 };
+use rustc_hash::FxHashMap as HashMap;
 
 use exsolis_common::{ClientMessage, PlayerId, SERVER_ADDR, ServerMessage, TICK_RATE};
 

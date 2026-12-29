@@ -6,7 +6,6 @@
 
 use std::{
     any::Any,
-    
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -15,11 +14,11 @@ use std::{
 };
 
 use bevy_app::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
 use exsolis_common::{AssetHash, ClientMessage, ServerMessage, UiPatchOp, UiValue};
 use fastpack::{OpenOptions, Pak};
+use rustc_hash::FxHashMap as HashMap;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::net::{self, IncomingPacket, OutgoingPacket};
@@ -45,7 +44,6 @@ pub struct AssetHandlerRegistry {
     resident: HashMap<String, Loaded>,
     pending_load: std::collections::HashSet<String>,
 }
-
 
 fn asset_progress_state(message: &str, downloaded: u64, total: Option<u64>) -> UiValue {
     UiValue::Map(asset_progress_values(message, downloaded, total))
@@ -958,7 +956,11 @@ fn file_stamp(path: &Path) -> Option<(u64, i64, u32)> {
     let meta = fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
     let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some((meta.len(), duration.as_secs() as i64, duration.subsec_nanos()))
+    Some((
+        meta.len(),
+        duration.as_secs() as i64,
+        duration.subsec_nanos(),
+    ))
 }
 
 fn stamp_matches(entry: &BlobManifestEntry, stamp: (u64, i64, u32)) -> bool {

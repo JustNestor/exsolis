@@ -226,12 +226,11 @@ fn import_type_rejects_missing_engine_module_schema() {
         .build()
         .unwrap();
     let errors = jit.compile(src).unwrap_err();
-    assert!(
-        errors
-            .0
-            .iter()
-            .any(|error| error.to_string().contains("not registered by module `exsolis`"))
-    );
+    assert!(errors.0.iter().any(|error| {
+        error
+            .to_string()
+            .contains("not registered by module `exsolis`")
+    }));
 }
 
 #[test]
@@ -1746,7 +1745,8 @@ fn stateless_top_level_forms_still_allowed() {
         .unwrap()
         .build()
         .unwrap();
-    jit.compile(src).unwrap_or_else(|d| panic!("expected allowed top-level forms to compile: {d:?}"));
+    jit.compile(src)
+        .unwrap_or_else(|d| panic!("expected allowed top-level forms to compile: {d:?}"));
 }
 
 fn lower(src: &str) -> super::hir::Module {
@@ -1772,7 +1772,10 @@ fn export_default_manifest_messages_and_intercepts_parse() {
         }
     "#;
     let m = lower(src);
-    assert!(m.systems.is_empty(), "manifest should not create stage systems");
+    assert!(
+        m.systems.is_empty(),
+        "manifest should not create stage systems"
+    );
     assert_eq!(m.messages.len(), 2);
     assert_eq!(m.messages[0].name, "DamageMsg");
     assert_eq!(m.messages[1].name, "OtherMsg");
@@ -1785,7 +1788,11 @@ fn export_default_manifest_messages_and_intercepts_parse() {
 
     assert_eq!(m.intercepts[1].system_name, "on_damage");
     assert_eq!(m.intercepts[1].message, "DamageMsg");
-    assert_eq!(m.intercepts[1].priority, super::hir::Priority::Normal, "missing priority defaults to Normal");
+    assert_eq!(
+        m.intercepts[1].priority,
+        super::hir::Priority::Normal,
+        "missing priority defaults to Normal"
+    );
     assert_ne!(m.intercepts[1].fn_index, usize::MAX);
 }
 
@@ -1818,11 +1825,11 @@ fn message_reader_writer_lower_and_typecheck() {
     let src = r#"
         interface DamageMsg { target: i64; amount: f64; }
 
-        export function producer(writer: MessageWriter<DamageMsg>): void {
+        export function producer(writer: IMessageWriter<DamageMsg>): void {
             writer.write({ target: 1 as i64, amount: 2.0 as f64 });
         }
 
-        export function consumer(reader: MessageReader<DamageMsg>): void {
+        export function consumer(reader: IMessageReader<DamageMsg, Early>): void {
             for (const msg of reader) {
                 const data = msg.mutate();
                 data.amount = data.amount + 1.0;
@@ -1834,22 +1841,28 @@ fn message_reader_writer_lower_and_typecheck() {
             }
         }
 
-        export default {
-            messages: [DamageMsg],
-            intercept: [
-                { system: consumer, message: "DamageMsg", priority: Priority.Normal }
-            ]
+        export function final_consumer(reader: IMessageReader<DamageMsg, Final>): void {
+            for (const msg of reader) {
+                msg.set_status(MessageStatus.Handled);
+            }
         }
+
+        export default [consumer, final_consumer];
     "#;
     let m = lower(src);
-    // manifest
-    assert_eq!(m.messages.len(), 1);
-    assert_eq!(m.messages[0].name, "DamageMsg");
-    assert_eq!(m.intercepts.len(), 1);
+    assert!(m.messages.is_empty(), "mod-local messages need no manifest");
+    assert_eq!(m.systems.len(), 2);
+    assert_eq!(m.intercepts.len(), 2, "reader signatures infer intercepts");
     assert_eq!(m.intercepts[0].message, "DamageMsg");
+    assert_eq!(m.intercepts[0].priority, super::hir::Priority::Early);
+    assert_eq!(m.intercepts[1].priority, super::hir::Priority::Final);
 
-    // producer has MessageWriter frame load
-    let producer = m.functions.iter().find(|f| f.name == "producer").expect("producer");
+    // Producer has an IMessageWriter frame load.
+    let producer = m
+        .functions
+        .iter()
+        .find(|f| f.name == "producer")
+        .expect("producer");
     assert_eq!(producer.frame_loads.len(), 1);
     match &producer.frame_loads[0].kind {
         super::hir::FrameLoadKind::MessageWriter { message, layout } => {
@@ -1859,18 +1872,32 @@ fn message_reader_writer_lower_and_typecheck() {
         other => panic!("expected MessageWriter frame load, got {other:?}"),
     }
 
-    // consumer has MessageReader frame load and MessageFor stmt
-    let consumer = m.functions.iter().find(|f| f.name == "consumer").expect("consumer");
+    // Consumer has a priority-bearing reader frame load and MessageFor stmt.
+    let consumer = m
+        .functions
+        .iter()
+        .find(|f| f.name == "consumer")
+        .expect("consumer");
     assert_eq!(consumer.frame_loads.len(), 1);
     match &consumer.frame_loads[0].kind {
-        super::hir::FrameLoadKind::MessageReader { message, layout } => {
+        super::hir::FrameLoadKind::MessageReader {
+            message,
+            layout,
+            priority,
+        } => {
             assert_eq!(message, "DamageMsg");
             assert!(layout.is_some());
+            assert_eq!(*priority, super::hir::Priority::Early);
         }
         other => panic!("expected MessageReader frame load, got {other:?}"),
     }
-    let has_msg_for = consumer.body.iter().any(|s| matches!(s, super::hir::Stmt::MessageFor { message, .. } if message == "DamageMsg"));
-    assert!(has_msg_for, "consumer should lower for-of over MessageReader to MessageFor");
+    let has_msg_for = consumer.body.iter().any(
+        |s| matches!(s, super::hir::Stmt::MessageFor { message, .. } if message == "DamageMsg"),
+    );
+    assert!(
+        has_msg_for,
+        "consumer should lower for-of over MessageReader to MessageFor"
+    );
 }
 
 #[test]
@@ -1918,7 +1945,9 @@ fn message_runtime_custom_end_to_end() {
     compiled.runtime().push_msg_inbox_record("M", payload);
     let inbox = compiled.runtime().msg_inbox_ptr("M") as i64;
 
-    unsafe { compiled.call_void("reader", &[inbox]); }
+    unsafe {
+        compiled.call_void("reader", &[inbox]);
+    }
 
     // Payload mutated in place: 7 + 1 + 42 = 50
     let v = unsafe { *(compiled.runtime().msg_ctx_payload_ptr("M", 0).unwrap() as *const i64) };
@@ -1929,11 +1958,29 @@ fn message_runtime_custom_end_to_end() {
 
     // Writer appends to outbox.
     let writer_handle = compiled.runtime().register_msg_outbox("M", 8, 8) as i64;
-    unsafe { compiled.call_void("writer", &[writer_handle]); }
+    unsafe {
+        compiled.call_void("writer", &[writer_handle]);
+    }
     let out = compiled.runtime().take_msg_outbox("M");
     assert_eq!(out.len(), 1);
     let written = i64::from_le_bytes(out[0][0..8].try_into().unwrap());
     assert_eq!(written, 7);
+}
+
+#[test]
+fn final_reader_view_exposes_only_pass_messages() {
+    let runtime = crate::runtime::TesjitRuntime::new();
+    let pass = runtime.push_msg_inbox_record("DamageMsg", vec![1]);
+    let handled = runtime.push_msg_inbox_record("DamageMsg", vec![2]);
+    unsafe {
+        (*handled).status = 1;
+    }
+
+    let mut view = runtime.msg_inbox_pass_view("DamageMsg");
+    assert_eq!(view.len(), 1);
+    let inbox = unsafe { &*view.as_ptr() };
+    assert_eq!(inbox.len, 1);
+    assert_eq!(unsafe { *inbox.items }, pass);
 }
 
 #[test]
@@ -1959,7 +2006,10 @@ fn message_get_struct_attachment_shape() {
     assert_eq!(tag, 1, "get() should return Some for attached struct");
     let val_ptr = unsafe { *((opt as *const i64).add(1)) } as *const u8;
     let x = unsafe { *(val_ptr as *const i64) };
-    assert_eq!(x, 42, "struct field should be retrievable from attachment pointer");
+    assert_eq!(
+        x, 42,
+        "struct field should be retrievable from attachment pointer"
+    );
 }
 
 #[test]
@@ -2056,116 +2106,196 @@ fn message_status_is_monotonic_terminal() {
         }
         export default { messages: [M] }
     "#;
-    let mut jit = JitBuilder::new("<msg-status>", std::sync::Arc::from(src)).build().unwrap();
+    let mut jit = JitBuilder::new("<msg-status>", std::sync::Arc::from(src))
+        .build()
+        .unwrap();
     jit.compile(src).unwrap();
     let compiled = jit.finish().unwrap();
     compiled.runtime().reset_fuel(super::runtime::DEFAULT_FUEL);
 
     compiled.runtime().reset_msg_inbox("M");
-    compiled.runtime().push_msg_inbox_record("M", 0i64.to_le_bytes().to_vec());
+    compiled
+        .runtime()
+        .push_msg_inbox_record("M", 0i64.to_le_bytes().to_vec());
     let inbox = compiled.runtime().msg_inbox_ptr("M") as i64;
-    unsafe { compiled.call_void("cancel", &[inbox]); }
+    unsafe {
+        compiled.call_void("cancel", &[inbox]);
+    }
     assert_eq!(compiled.runtime().msg_inbox_statuses("M"), vec![2]);
 
     compiled.runtime().reset_msg_inbox("M");
-    compiled.runtime().push_msg_inbox_record("M", 0i64.to_le_bytes().to_vec());
+    compiled
+        .runtime()
+        .push_msg_inbox_record("M", 0i64.to_le_bytes().to_vec());
     let inbox = compiled.runtime().msg_inbox_ptr("M") as i64;
-    unsafe { compiled.call_void("invalid", &[inbox]); }
+    unsafe {
+        compiled.call_void("invalid", &[inbox]);
+    }
     assert_eq!(compiled.runtime().msg_inbox_statuses("M"), vec![0]);
 }
 
 #[test]
 fn export_default_manifest_rejects_invalid_shapes() {
     // messages must be array of identifiers
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         export default { messages: "nope" }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("`messages` must be an array")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("`messages` must be an array")),
+        "{diags:?}"
+    );
 
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         export default { messages: ["oops"] }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("`messages` entries must be identifiers")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("`messages` entries must be identifiers")),
+        "{diags:?}"
+    );
 
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         function s(): void {}
         export default { intercept: [s] }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("`intercept` entries must be object literals")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("`intercept` entries must be object literals")),
+        "{diags:?}"
+    );
 
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         function s(): void {}
         export default { intercept: { system: s, message: "X" } }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("`intercept` must be an array")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("`intercept` must be an array")),
+        "{diags:?}"
+    );
 }
 
 #[test]
 fn export_default_manifest_rejects_missing_message_key() {
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         function protect_spawn(): void {}
         export default {
             intercept: [
                 { system: protect_spawn, priority: Priority.Early }
             ]
         }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("missing required `message`")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("missing required `message`")),
+        "{diags:?}"
+    );
 
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         export default {
             intercept: [
                 { message: "PlaceBlockRequested" }
             ]
         }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("missing required `system`")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("missing required `system`")),
+        "{diags:?}"
+    );
 }
 
 #[test]
 fn export_default_manifest_rejects_bad_priority() {
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         function protect_spawn(): void {}
         export default {
             intercept: [
                 { system: protect_spawn, message: "PlaceBlockRequested", priority: Priority.Soon }
             ]
         }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("Priority.First|Early|Normal|Late|Last")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("Priority.First|Early|Normal|Late|Last")),
+        "{diags:?}"
+    );
 
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         function protect_spawn(): void {}
         export default {
             intercept: [
                 { system: protect_spawn, message: "PlaceBlockRequested", priority: "Early" }
             ]
         }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("Priority.First|Early|Normal|Late|Last")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("Priority.First|Early|Normal|Late|Last")),
+        "{diags:?}"
+    );
 }
 
 #[test]
 fn export_default_manifest_rejects_bad_message_type() {
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         function protect_spawn(): void {}
         export default {
             intercept: [
                 { system: protect_spawn, message: PlaceBlockRequested }
             ]
         }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("`message` must be a string literal")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("`message` must be a string literal")),
+        "{diags:?}"
+    );
 }
 
 #[test]
 fn export_default_manifest_rejects_unknown_intercept_system() {
-    let diags = errors(r#"
+    let diags = errors(
+        r#"
         export default {
             intercept: [
                 { system: missing_fn, message: "PlaceBlockRequested" }
             ]
         }
-    "#);
-    assert!(diags.iter().any(|d| format!("{d:?}").contains("unknown system `missing_fn`")), "{diags:?}");
+    "#,
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| format!("{d:?}").contains("unknown system `missing_fn`")),
+        "{diags:?}"
+    );
 }

@@ -384,7 +384,10 @@ impl Default for BlockRegistry {
 /// Shared by the client icon scan and the server item scan (same rule =>
 /// same ids).
 pub fn mc_item_template(stem: &str) -> bool {
-    if matches!(stem, "handheld" | "generated" | "handheld_mace" | "handheld_rod") {
+    if matches!(
+        stem,
+        "handheld" | "generated" | "handheld_mace" | "handheld_rod"
+    ) {
         return true;
     }
     if stem.starts_with("template_") || stem.ends_with("_in_hand") {

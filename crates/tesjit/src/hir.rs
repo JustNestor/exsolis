@@ -79,6 +79,7 @@ pub enum Priority {
     Normal,
     Late,
     Last,
+    Final,
 }
 
 impl Priority {
@@ -89,6 +90,7 @@ impl Priority {
             Self::Normal => "Normal",
             Self::Late => "Late",
             Self::Last => "Last",
+            Self::Final => "Final",
         }
     }
 
@@ -99,6 +101,7 @@ impl Priority {
             "Normal" => Some(Self::Normal),
             "Late" => Some(Self::Late),
             "Last" => Some(Self::Last),
+            "Final" => Some(Self::Final),
             _ => None,
         }
     }
@@ -146,6 +149,8 @@ pub enum FrameLoadKind {
         message: String,
         /// Payload layout when known (custom struct messages).
         layout: Option<Arc<StructLayout>>,
+        /// Scheduling priority inferred from `IMessageReader<M, P>`.
+        priority: Priority,
     },
     /// Emit handle for a message outbox (`MessageWriter<T>`).
     MessageWriter {

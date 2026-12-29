@@ -275,12 +275,40 @@ pub struct MsgInbox {
     pub items: *const *mut MsgCtx,
 }
 
+/// A temporary inbox view containing only records that still have Pass status.
+#[derive(Debug)]
+pub struct PassMsgInboxView {
+    items: Vec<*mut MsgCtx>,
+    inbox: MsgInbox,
+}
+
+impl PassMsgInboxView {
+    pub fn as_ptr(&mut self) -> *mut MsgInbox {
+        &mut self.inbox
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
 impl Default for MsgInbox {
-    fn default() -> Self { Self { len: 0, items: std::ptr::null() } }
+    fn default() -> Self {
+        Self {
+            len: 0,
+            items: std::ptr::null(),
+        }
+    }
 }
 
 impl Default for MsgWriterHandle {
-    fn default() -> Self { Self { msg_type: 0, payload_size: 0, payload_align: 0 } }
+    fn default() -> Self {
+        Self {
+            msg_type: 0,
+            payload_size: 0,
+            payload_align: 0,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -367,11 +395,16 @@ impl TesjitRuntime {
     pub fn reset_msg_inbox(&self, name: &str) {
         let key = msg_type_key(name);
         let mut inboxes = self.msg_inboxes.borrow_mut();
-        let state = inboxes.entry(key).or_insert_with(|| MsgInboxState { name: name.to_owned(), ..Default::default() });
+        let state = inboxes.entry(key).or_insert_with(|| MsgInboxState {
+            name: name.to_owned(),
+            ..Default::default()
+        });
         // free attachments
         for ctx in &mut state.ctxs {
             if !ctx.attachments.is_null() {
-                unsafe { drop(Box::from_raw(ctx.attachments)); }
+                unsafe {
+                    drop(Box::from_raw(ctx.attachments));
+                }
                 ctx.attachments = std::ptr::null_mut();
             }
         }
@@ -379,51 +412,114 @@ impl TesjitRuntime {
         state.ctx_ptrs.clear();
         state.payloads.clear();
         state.attachment_bufs.clear();
-        state.inbox = Box::new(MsgInbox { len: 0, items: std::ptr::null() });
+        state.inbox = Box::new(MsgInbox {
+            len: 0,
+            items: std::ptr::null(),
+        });
     }
 
     pub fn push_msg_inbox_record(&self, name: &str, payload: Vec<u8>) -> *mut MsgCtx {
         let key = msg_type_key(name);
         let mut inboxes = self.msg_inboxes.borrow_mut();
-        let state = inboxes.entry(key).or_insert_with(|| MsgInboxState { name: name.to_owned(), ..Default::default() });
+        let state = inboxes.entry(key).or_insert_with(|| MsgInboxState {
+            name: name.to_owned(),
+            ..Default::default()
+        });
         state.name = name.to_owned();
         state.payloads.push(payload);
         let attachments = Box::into_raw(Box::new(MsgAttachments::default()));
-        state.ctxs.push(Box::new(MsgCtx { payload_ptr: std::ptr::null_mut(), status: 0, _pad: 0, msg_type: key, attachments }));
+        state.ctxs.push(Box::new(MsgCtx {
+            payload_ptr: std::ptr::null_mut(),
+            status: 0,
+            _pad: 0,
+            msg_type: key,
+            attachments,
+        }));
         // Rebuild pointers (vectors may have reallocated).
         for (ctx, payload) in state.ctxs.iter_mut().zip(state.payloads.iter_mut()) {
             ctx.payload_ptr = payload.as_mut_ptr();
         }
-        state.ctx_ptrs = state.ctxs.iter_mut().map(|c| c.as_mut() as *mut MsgCtx).collect();
-        state.inbox = Box::new(MsgInbox { len: state.ctx_ptrs.len() as i64, items: state.ctx_ptrs.as_ptr() });
+        state.ctx_ptrs = state
+            .ctxs
+            .iter_mut()
+            .map(|c| c.as_mut() as *mut MsgCtx)
+            .collect();
+        state.inbox = Box::new(MsgInbox {
+            len: state.ctx_ptrs.len() as i64,
+            items: state.ctx_ptrs.as_ptr(),
+        });
         *state.ctx_ptrs.last().unwrap()
     }
 
     pub fn msg_inbox_ptr(&self, name: &str) -> *mut MsgInbox {
         let key = msg_type_key(name);
         let mut inboxes = self.msg_inboxes.borrow_mut();
-        let state = inboxes.entry(key).or_insert_with(|| MsgInboxState { name: name.to_owned(), ..Default::default() });
+        let state = inboxes.entry(key).or_insert_with(|| MsgInboxState {
+            name: name.to_owned(),
+            ..Default::default()
+        });
+
         // keep pointers fresh
         for (ctx, payload) in state.ctxs.iter_mut().zip(state.payloads.iter_mut()) {
             ctx.payload_ptr = payload.as_mut_ptr();
         }
-        state.ctx_ptrs = state.ctxs.iter_mut().map(|c| c.as_mut() as *mut MsgCtx).collect();
-        state.inbox = Box::new(MsgInbox { len: state.ctx_ptrs.len() as i64, items: state.ctx_ptrs.as_ptr() });
+        state.ctx_ptrs = state
+            .ctxs
+            .iter_mut()
+            .map(|c| c.as_mut() as *mut MsgCtx)
+            .collect();
+        state.inbox = Box::new(MsgInbox {
+            len: state.ctx_ptrs.len() as i64,
+            items: state.ctx_ptrs.as_ptr(),
+        });
         state.inbox.as_mut() as *mut MsgInbox
     }
 
-    pub fn register_msg_outbox(&self, name: &str, payload_size: usize, payload_align: usize) -> *mut MsgWriterHandle {
+    /// Create a dispatch-time view that exposes only Pass records. The view
+    /// owns its pointer table and must stay alive while the JIT uses its handle.
+    pub fn msg_inbox_pass_view(&self, name: &str) -> PassMsgInboxView {
+        let source = self.msg_inbox_ptr(name);
+        let source = unsafe { &*source };
+        let items: Vec<_> = (0..source.len.max(0) as usize)
+            .map(|index| unsafe { *source.items.add(index) })
+            .filter(|ctx| !ctx.is_null() && unsafe { (**ctx).status == 0 })
+            .collect();
+        let inbox = MsgInbox {
+            len: items.len() as i64,
+            items: items.as_ptr(),
+        };
+        PassMsgInboxView { items, inbox }
+    }
+
+    pub fn register_msg_outbox(
+        &self,
+        name: &str,
+        payload_size: usize,
+        payload_align: usize,
+    ) -> *mut MsgWriterHandle {
         let key = msg_type_key(name);
         let mut outboxes = self.msg_outboxes.borrow_mut();
         let state = outboxes.entry(key).or_insert_with(|| MsgOutboxState {
-            name: name.to_owned(), msg_type: key, payload_size, payload_align, payloads: Vec::new(),
-            handle: Box::new(MsgWriterHandle { msg_type: key, payload_size: payload_size as u64, payload_align: payload_align as u64 }),
+            name: name.to_owned(),
+            msg_type: key,
+            payload_size,
+            payload_align,
+            payloads: Vec::new(),
+            handle: Box::new(MsgWriterHandle {
+                msg_type: key,
+                payload_size: payload_size as u64,
+                payload_align: payload_align as u64,
+            }),
         });
         state.name = name.to_owned();
         state.msg_type = key;
         state.payload_size = payload_size;
         state.payload_align = payload_align;
-        state.handle = Box::new(MsgWriterHandle { msg_type: key, payload_size: payload_size as u64, payload_align: payload_align as u64 });
+        state.handle = Box::new(MsgWriterHandle {
+            msg_type: key,
+            payload_size: payload_size as u64,
+            payload_align: payload_align as u64,
+        });
         state.handle.as_mut() as *mut MsgWriterHandle
     }
 
@@ -486,13 +582,19 @@ impl TesjitRuntime {
     pub fn msg_inbox_statuses(&self, name: &str) -> Vec<i32> {
         let key = msg_type_key(name);
         let inboxes = self.msg_inboxes.borrow();
-        inboxes.get(&key).map(|s| s.ctxs.iter().map(|c| c.status).collect()).unwrap_or_default()
+        inboxes
+            .get(&key)
+            .map(|s| s.ctxs.iter().map(|c| c.status).collect())
+            .unwrap_or_default()
     }
 
     pub fn msg_ctx_payload_ptr(&self, name: &str, index: usize) -> Option<*mut u8> {
         let key = msg_type_key(name);
         let inboxes = self.msg_inboxes.borrow();
-        inboxes.get(&key).and_then(|s| s.ctxs.get(index)).map(|c| c.payload_ptr)
+        inboxes
+            .get(&key)
+            .and_then(|s| s.ctxs.get(index))
+            .map(|c| c.payload_ptr)
     }
 
     /// Deliver all outbox payloads into target inboxes (next dispatch). Clears outboxes.
@@ -505,7 +607,9 @@ impl TesjitRuntime {
             .collect();
         drop(outboxes);
         for (name, payloads) in names {
-            if payloads.is_empty() { continue; }
+            if payloads.is_empty() {
+                continue;
+            }
             for p in payloads {
                 self.push_msg_inbox_record(&name, p);
             }
@@ -518,7 +622,9 @@ impl TesjitRuntime {
         for (_k, state) in inboxes.iter_mut() {
             for ctx in &mut state.ctxs {
                 if !ctx.attachments.is_null() {
-                    unsafe { drop(Box::from_raw(ctx.attachments)); }
+                    unsafe {
+                        drop(Box::from_raw(ctx.attachments));
+                    }
                     ctx.attachments = std::ptr::null_mut();
                 }
             }
@@ -526,7 +632,10 @@ impl TesjitRuntime {
             state.ctx_ptrs.clear();
             state.payloads.clear();
             state.attachment_bufs.clear();
-            state.inbox = Box::new(MsgInbox { len: 0, items: std::ptr::null() });
+            state.inbox = Box::new(MsgInbox {
+                len: 0,
+                items: std::ptr::null(),
+            });
         }
     }
 
@@ -660,8 +769,8 @@ impl TesjitRuntime {
         let end = start
             .checked_add(arena.used)
             .ok_or_else(|| "TESJIT string arena bounds overflow".to_owned())?;
-        let ptr = usize::try_from(value)
-            .map_err(|_| "TESJIT string pointer is negative".to_owned())?;
+        let ptr =
+            usize::try_from(value).map_err(|_| "TESJIT string pointer is negative".to_owned())?;
         let header_end = ptr
             .checked_add(8)
             .ok_or_else(|| "TESJIT string header bounds overflow".to_owned())?;
@@ -669,8 +778,8 @@ impl TesjitRuntime {
             return Err("TESJIT string pointer is outside the live arena".to_owned());
         }
         let len = unsafe { (ptr as *const i64).read_unaligned() };
-        let len = usize::try_from(len)
-            .map_err(|_| "TESJIT string length is negative".to_owned())?;
+        let len =
+            usize::try_from(len).map_err(|_| "TESJIT string length is negative".to_owned())?;
         let data_end = header_end
             .checked_add(len)
             .ok_or_else(|| "TESJIT string data bounds overflow".to_owned())?;
@@ -1173,47 +1282,70 @@ extern "C" fn opt_unwrap_f64(p: i64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __tesjit_msg_len(reader: *mut u8) -> i64 {
-    if reader.is_null() { return 0; }
+    if reader.is_null() {
+        return 0;
+    }
     let inbox = unsafe { &*(reader as *const MsgInbox) };
     inbox.len
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __tesjit_msg_ctx(reader: *mut u8, index: i64) -> *mut u8 {
-    if reader.is_null() || index < 0 { return std::ptr::null_mut(); }
+    if reader.is_null() || index < 0 {
+        return std::ptr::null_mut();
+    }
     let inbox = unsafe { &*(reader as *const MsgInbox) };
-    if index >= inbox.len { return std::ptr::null_mut(); }
+    if index >= inbox.len {
+        return std::ptr::null_mut();
+    }
     unsafe { *inbox.items.add(index as usize) as *mut u8 }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __tesjit_msg_mutate(ctx: *mut u8) -> *mut u8 {
-    if ctx.is_null() { return std::ptr::null_mut(); }
+    if ctx.is_null() {
+        return std::ptr::null_mut();
+    }
     let c = unsafe { &*(ctx as *const MsgCtx) };
     current().record_msg_audit(c.msg_type, "mutate");
     c.payload_ptr
 }
 
-pub extern "C" fn __tesjit_msg_write(writer: *mut u8, payload: *mut u8, payload_size: i64, _payload_align: i64) {
-    if writer.is_null() || payload.is_null() || payload_size < 0 { return; }
+pub extern "C" fn __tesjit_msg_write(
+    writer: *mut u8,
+    payload: *mut u8,
+    payload_size: i64,
+    _payload_align: i64,
+) {
+    if writer.is_null() || payload.is_null() || payload_size < 0 {
+        return;
+    }
     let handle = unsafe { &*(writer as *const MsgWriterHandle) };
     let size = payload_size as usize;
     let bytes = unsafe { std::slice::from_raw_parts(payload as *const u8, size) }.to_vec();
     let mut outboxes = current().msg_outboxes.borrow_mut();
-    let state = outboxes.entry(handle.msg_type).or_insert_with(|| MsgOutboxState {
-        name: String::new(),
-        msg_type: handle.msg_type,
-        payload_size: size,
-        payload_align: handle.payload_align as usize,
-        payloads: Vec::new(),
-        handle: Box::new(MsgWriterHandle { msg_type: handle.msg_type, payload_size: handle.payload_size, payload_align: handle.payload_align }),
-    });
+    let state = outboxes
+        .entry(handle.msg_type)
+        .or_insert_with(|| MsgOutboxState {
+            name: String::new(),
+            msg_type: handle.msg_type,
+            payload_size: size,
+            payload_align: handle.payload_align as usize,
+            payloads: Vec::new(),
+            handle: Box::new(MsgWriterHandle {
+                msg_type: handle.msg_type,
+                payload_size: handle.payload_size,
+                payload_align: handle.payload_align,
+            }),
+        });
     state.payloads.push(bytes);
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __tesjit_msg_set_status(ctx: *mut u8, status: i32) {
-    if ctx.is_null() { return; }
+    if ctx.is_null() {
+        return;
+    }
     let ctx = unsafe { &mut *(ctx as *mut MsgCtx) };
     // Monotonic: Pass(0) -> Handled(1)|Canceled(2) only. Terminal states stick.
     if ctx.status == 0 && (status == 1 || status == 2) {
@@ -1223,10 +1355,20 @@ pub extern "C" fn __tesjit_msg_set_status(ctx: *mut u8, status: i32) {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn __tesjit_msg_attach(ctx: *mut u8, type_key: i64, value: *mut u8, size: i64, align: i64) {
-    if ctx.is_null() || value.is_null() || size < 0 { return; }
+pub extern "C" fn __tesjit_msg_attach(
+    ctx: *mut u8,
+    type_key: i64,
+    value: *mut u8,
+    size: i64,
+    align: i64,
+) {
+    if ctx.is_null() || value.is_null() || size < 0 {
+        return;
+    }
     let ctx = unsafe { &mut *(ctx as *mut MsgCtx) };
-    if ctx.attachments.is_null() { return; }
+    if ctx.attachments.is_null() {
+        return;
+    }
     let bytes = unsafe { std::slice::from_raw_parts(value as *const u8, size as usize) }
         .to_vec()
         .into_boxed_slice();
@@ -1244,9 +1386,13 @@ pub extern "C" fn __tesjit_msg_attach(ctx: *mut u8, type_key: i64, value: *mut u
 
 #[unsafe(no_mangle)]
 pub extern "C" fn __tesjit_msg_has(ctx: *mut u8, type_key: i64) -> i32 {
-    if ctx.is_null() { return 0; }
+    if ctx.is_null() {
+        return 0;
+    }
     let ctx = unsafe { &*(ctx as *const MsgCtx) };
-    if ctx.attachments.is_null() { return 0; }
+    if ctx.attachments.is_null() {
+        return 0;
+    }
     let attachments = unsafe { &*ctx.attachments };
     i32::from(attachments.by_type.contains_key(&(type_key as u64)))
 }
@@ -1256,14 +1402,20 @@ pub extern "C" fn __tesjit_msg_get(ctx: *mut u8, type_key: i64) -> *mut u8 {
     // Returns a tagged Option-shaped 16-byte block: [tag:i64][value:i64].
     // For struct attachments, value is pointer to attachment bytes.
     // None => tag 0. This matches tesjit Option layout used by codegen.
-    let Some(block) = current().alloc(16) else { return std::ptr::null_mut(); };
+    let Some(block) = current().alloc(16) else {
+        return std::ptr::null_mut();
+    };
     unsafe {
         std::ptr::write_unaligned(block as *mut i64, 0);
         std::ptr::write_unaligned(block.add(8) as *mut i64, 0);
     }
-    if ctx.is_null() { return block; }
+    if ctx.is_null() {
+        return block;
+    }
     let ctx = unsafe { &*(ctx as *const MsgCtx) };
-    if ctx.attachments.is_null() { return block; }
+    if ctx.attachments.is_null() {
+        return block;
+    }
     let attachments = unsafe { &*ctx.attachments };
     if let Some(v) = attachments.by_type.get(&(type_key as u64)) {
         unsafe {
@@ -1302,7 +1454,10 @@ pub fn symbols() -> Vec<(&'static str, *const u8)> {
         ("__tesjit_msg_ctx", __tesjit_msg_ctx as *const u8),
         ("__tesjit_msg_write", __tesjit_msg_write as *const u8),
         ("__tesjit_msg_mutate", __tesjit_msg_mutate as *const u8),
-        ("__tesjit_msg_set_status", __tesjit_msg_set_status as *const u8),
+        (
+            "__tesjit_msg_set_status",
+            __tesjit_msg_set_status as *const u8,
+        ),
         ("__tesjit_msg_attach", __tesjit_msg_attach as *const u8),
         ("__tesjit_msg_has", __tesjit_msg_has as *const u8),
         ("__tesjit_msg_get", __tesjit_msg_get as *const u8),

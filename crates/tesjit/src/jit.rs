@@ -528,7 +528,11 @@ impl Jit {
             ("__tesjit_msg_write", vec![Ptr, Ptr, Ptr, Ptr], Ty::Void),
             ("__tesjit_msg_mutate", vec![Ptr], Ty::I64),
             ("__tesjit_msg_set_status", vec![Ptr, Ty::I32], Ty::Void),
-            ("__tesjit_msg_attach", vec![Ptr, Ptr, Ptr, Ptr, Ptr], Ty::Void),
+            (
+                "__tesjit_msg_attach",
+                vec![Ptr, Ptr, Ptr, Ptr, Ptr],
+                Ty::Void,
+            ),
             ("__tesjit_msg_has", vec![Ptr, Ptr], Ty::Bool),
             ("__tesjit_msg_get", vec![Ptr, Ptr], Ptr),
             ("__tesjit_load_f64", vec![Ptr, Ptr], Ty::F64),

@@ -146,7 +146,7 @@ Phase 3 (remove legacy):
 
 - ADR: `documentation/adr/0002-stateless-ts-mods-ecs-only-api.md`
 - ADR: `documentation/adr/0003-ts-message-interception.md`
-- Spec: `documentation/specs/ts-message-interception/spec.md`
+- Spec: `documentation/specs/imessage/spec.md`
 - `documentation/specs/README.md`
 - `docs/agents/domain.md`
 - Beads: `exsolis-cp0` (DWARF analyzer removal)

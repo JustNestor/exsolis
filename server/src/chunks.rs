@@ -1,4 +1,5 @@
 use super::*;
+use crate::message_intercept::{Final, IMessageAppExt, IMessageReader};
 use crate::net::{self, OutgoingPacket, SendTarget};
 #[cfg(feature = "advanced_worldgen")]
 use crate::terrain::WorldGen;
@@ -8,8 +9,8 @@ use bevy_tasks::futures_lite::future;
 use bevy_tasks::{AsyncComputeTaskPool, Task};
 use exsolis_common::{AIR_ID, BlockId, ChunkBlocks, ChunkCoord};
 use glam::Vec3;
-use std::collections::HashSet;
 use rustc_hash::FxHashMap as HashMap;
+use std::collections::HashSet;
 
 /// Sent unless the client overrides it via `ClientMessage::SetRenderDistance`.
 pub const DEFAULT_RENDER_DISTANCE: u8 = 5;
@@ -50,7 +51,6 @@ impl Plugin for ChunksPlugin {
             .add_systems(
                 Update,
                 (
-                    handle_render_distance_packets,
                     init_player_render_state,
                     compute_desired_chunks,
                     queue_missing_chunks,
@@ -61,6 +61,14 @@ impl Plugin for ChunksPlugin {
                     .chain()
                     .in_set(net::GameplaySet),
             );
+        app.add_imessage::<RenderDistanceRequested>()
+            .in_schedule(Update)
+            .after(crate::events::dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("RenderDistanceRequested dispatcher should install");
+        app.add_imessage_system(handle_render_distance_packets)
+            .expect("RenderDistanceRequested handler should register");
     }
 }
 
@@ -177,10 +185,11 @@ pub struct GenerationTasks {
 /// Route SetRenderDistance packets into each player's ChunkRenderState.
 /// Bridged in from `events.rs::dispatch_incoming` as `RenderDistanceRequested`.
 fn handle_render_distance_packets(
+    mut events: IMessageReader<RenderDistanceRequested, Final>,
     mut query: Query<(&Player, &mut ChunkRenderState)>,
-    mut events: MessageReader<RenderDistanceRequested>,
 ) {
-    for ev in events.read() {
+    for event in &mut events {
+        let ev = event.payload();
         for (player, mut state) in &mut query {
             if player.0 == ev.player_id {
                 state.render_distance = ev.radius.min(MAX_RENDER_DISTANCE);
@@ -191,7 +200,7 @@ fn handle_render_distance_packets(
 
 /// Message bridged in from events.rs::dispatch_incoming when a
 /// ClientMessage::SetRenderDistance arrives.
-#[derive(Message)]
+#[derive(tesjit_schema::IMessage)]
 pub struct RenderDistanceRequested {
     pub player_id: PlayerId,
     pub radius: u8,

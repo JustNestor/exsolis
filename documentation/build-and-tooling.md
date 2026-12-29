@@ -114,9 +114,9 @@ cargo run -p tesjit-dwarf -- <binary> -o types.tdb [--list substr] [--show Type]
 
 ## The `.d.ts` generation
 
-After a mod is loaded, the server writes `mods/exsolis.generated.d.ts` for editor completion. That file is **managed by the server** — do not edit it by hand.
+After a mod is loaded, the server writes `mods/exsolis.d.ts` for editor completion. The server embeds the checked-in API declarations and appends the generated engine/component schemas, so this single file is refreshed from the running server's registered types.
 
-`mods/exsolis.d.ts` is the hand-written ambient API; the generated file complements it with the types the server actually registered.
+Edit the checked-in API declarations in `mods/exsolis.d.ts`; the generated section below them is managed by the server.
 
 ## Environment variables
 

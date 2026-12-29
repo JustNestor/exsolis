@@ -1,8 +1,8 @@
 //! Bevy table access for tesjit's zero-copy query ABI.
 
+use rustc_hash::FxHashMap as HashMap;
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashSet};
-use rustc_hash::FxHashMap as HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -254,7 +254,9 @@ fn collect_layouts(ty: &Ty, out: &mut Vec<String>) {
             }
         }
         Ty::Mut(inner) | Ty::Res(inner) => collect_layouts(inner, out),
-        Ty::MessageReader(inner) | Ty::MessageWriter(inner) | Ty::MessageCtx(inner) => collect_layouts(inner, out),
+        Ty::MessageReader(inner) | Ty::MessageWriter(inner) | Ty::MessageCtx(inner) => {
+            collect_layouts(inner, out)
+        }
         Ty::Tuple(elements) => {
             for element in elements {
                 collect_layouts(element, out);
@@ -345,16 +347,14 @@ impl ComponentRegistry {
             .map(|(name, component)| (name.as_str(), &component.layout))
     }
 
-    pub(crate) fn type_imports(
-        &self,
-    ) -> impl Iterator<Item = ((&str, &str), &Arc<StructLayout>)> {
+    pub(crate) fn type_imports(&self) -> impl Iterator<Item = ((&str, &str), &Arc<StructLayout>)> {
         self.type_imports
             .iter()
             .map(|((module, name), layout)| ((module.as_str(), name.as_str()), layout))
     }
 
     pub(crate) fn write_declarations(&self, root: &Path) -> std::io::Result<()> {
-        let path = root.join("exsolis.generated.d.ts");
+        let path = root.join("exsolis.d.ts");
         let mut layouts = BTreeMap::new();
         let mut components: Vec<_> = self.by_name.iter().collect();
         components.sort_by_key(|(name, _)| *name);
@@ -362,9 +362,8 @@ impl ComponentRegistry {
             collect_declarations(&component.layout, &mut layouts);
             layouts.insert(name.clone(), component.layout.clone());
         }
-        let mut contents = String::from(
-            "// Generated from server component and engine-message schemas; do not edit.\n",
-        );
+        let mut contents = include_str!("../../mods/exsolis.d.ts").to_owned();
+        contents.push_str("\n\n// Generated engine and component schemas; do not edit below.\n");
         for (name, layout) in layouts {
             if !valid_ts_identifier(&name) {
                 continue;
@@ -383,10 +382,7 @@ impl ComponentRegistry {
         }
         let mut modules = BTreeMap::<&str, Vec<(&str, &Arc<StructLayout>)>>::new();
         for ((module, name), layout) in &self.type_imports {
-            modules
-                .entry(module)
-                .or_default()
-                .push((name, layout));
+            modules.entry(module).or_default().push((name, layout));
         }
         for (module, types) in modules {
             contents.push_str(&format!("declare module {module:?} {{\n"));

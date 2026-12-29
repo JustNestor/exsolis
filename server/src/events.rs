@@ -3,10 +3,10 @@ use crate::entities::{DespawnEntityRequest, SpawnEntityRequest, SpawnExtra};
 use crate::interaction::{
     BreakBlockRequested, PlaceBlockRequested, SelectHotbarRequested, UseBlockRequested,
 };
+use crate::message_intercept::{Final, IMessageAppExt, IMessageReader, IMessageWriter};
 use crate::net::{IncomingPacket, OutgoingPacket};
 
 use super::*;
-use bevy_ecs::message::Message;
 use chunks::{PlayerPosition, RenderDistanceRequested};
 use exsolis_common::{BlockRegistry, EntityKind, EntityState, KeybindState, SPAWN_POS};
 use glam::Vec3;
@@ -18,41 +18,68 @@ pub struct EventsPlugin;
 impl Plugin for EventsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<JoiningPlayers>()
-            .add_message::<PlayerMoved>()
-            .add_message::<PlayerJoined>()
-            .add_message::<PlayerLeaved>()
-            .add_message::<ChatMessage>()
-            .add_message::<RenderDistanceRequested>()
-            .add_message::<CreativeGiveRequested>()
-            .add_message::<KeybindActionRequested>()
-            .add_systems(
-                Update,
-                (dispatch_incoming, handle_player_join)
-                    .chain()
-                    .in_set(net::GameplaySet),
-            )
+            .add_systems(Update, dispatch_incoming.in_set(net::GameplaySet))
             .add_observer(on_server_event);
+
+        app.add_imessage::<PlayerMoved>()
+            .in_schedule(Update)
+            .after(dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("PlayerMoved dispatcher should install");
+        app.add_imessage::<PlayerLeaved>()
+            .in_schedule(Update)
+            .after(dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("PlayerLeaved dispatcher should install");
+        app.add_imessage::<PlayerJoined>()
+            .in_schedule(Update)
+            .after(crate::assets::handle_asset_packets)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("PlayerJoined dispatcher should install");
+        app.add_imessage::<ChatMessage>()
+            .in_schedule(Update)
+            .after(dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("ChatMessage dispatcher should install");
+        app.add_imessage::<CreativeGiveRequested>()
+            .in_schedule(Update)
+            .after(dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("CreativeGiveRequested dispatcher should install");
+        app.add_imessage::<KeybindActionRequested>()
+            .in_schedule(Update)
+            .after(dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("KeybindActionRequested dispatcher should install");
+        app.add_imessage_system(handle_player_join)
+            .expect("PlayerJoined handler should register");
     }
 }
 
-#[derive(Message)]
+#[derive(tesjit_schema::IMessage)]
 #[allow(dead_code)]
 pub struct PlayerMoved(pub Vec3);
 
-#[derive(Message)]
+#[derive(tesjit_schema::IMessage)]
 pub struct KeybindActionRequested {
     pub player_id: PlayerId,
     pub id: String,
     pub state: KeybindState,
 }
 
-#[derive(Message)]
+#[derive(tesjit_schema::IMessage)]
 pub struct PlayerJoined(pub PlayerId);
 
-#[derive(Message)]
+#[derive(tesjit_schema::IMessage)]
 pub struct PlayerLeaved(pub PlayerId);
 
-#[derive(Message)]
+#[derive(tesjit_schema::IMessage)]
 #[allow(dead_code)]
 pub struct ChatMessage {
     author: Entity,
@@ -60,7 +87,7 @@ pub struct ChatMessage {
 }
 
 /// Client requested a creative give by block name. Routed to scripts/mods.
-#[derive(Message)]
+#[derive(tesjit_schema::IMessage)]
 pub struct CreativeGiveRequested {
     pub player_id: PlayerId,
     pub name: String,
@@ -72,7 +99,8 @@ pub fn on_server_event(
     mut player_map: ResMut<PlayerMap>,
     mut joining: ResMut<JoiningPlayers>,
     entity_registry: Res<crate::entities::EntityRegistry>,
-    mut despawns: MessageWriter<DespawnEntityRequest>,
+    mut despawns: IMessageWriter<DespawnEntityRequest>,
+    mut player_leaved: IMessageWriter<PlayerLeaved>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     mut hotbar_log: ResMut<crate::inventory_sync::HotbarSyncLog>,
     catalog: Res<crate::assets::AssetCatalog>,
@@ -112,7 +140,7 @@ pub fn on_server_event(
                     }
                 }
             }
-            commands.write_message(PlayerLeaved(client_id));
+            player_leaved.write(PlayerLeaved(client_id));
 
             // Broadcast disconnect packet to remaining peers
             outgoing.write(OutgoingPacket::broadcast(ServerMessage::PlayerLeft(
@@ -132,12 +160,12 @@ pub fn on_server_event(
 /// `entities::spawn_requested` fills `PlayerMap` once the id exists.
 pub(crate) fn spawn_joined_player(
     client_id: PlayerId,
-    commands: &mut Commands,
     player_map: &mut PlayerMap,
     joining: &mut JoiningPlayers,
     positions: &Query<(&PlayerPosition, &PlayerLook)>,
     outgoing: &mut MessageWriter<OutgoingPacket>,
-    spawns: &mut MessageWriter<SpawnEntityRequest>,
+    spawns: &mut IMessageWriter<SpawnEntityRequest>,
+    joined: &mut IMessageWriter<PlayerJoined>,
     blocks: &ServerBlocks,
 ) {
     if !joining.requested.insert(client_id) {
@@ -194,7 +222,7 @@ pub(crate) fn spawn_joined_player(
         extra: SpawnExtra::Player,
         player_token: Some(client_id),
     });
-    commands.write_message(PlayerJoined(client_id));
+    joined.write(PlayerJoined(client_id));
 }
 
 /// Clients whose spawn has already been requested this session.
@@ -243,8 +271,13 @@ pub(crate) fn attach_player_components(
 /// client, where gameplay never touches the transport directly.
 pub fn dispatch_incoming(
     mut incoming: MessageReader<IncomingPacket>,
-    mut commands: Commands,
-    mut keybind_actions: MessageWriter<KeybindActionRequested>,
+    mut place_block: IMessageWriter<PlaceBlockRequested>,
+    mut break_block: IMessageWriter<BreakBlockRequested>,
+    mut use_block: IMessageWriter<UseBlockRequested>,
+    mut render_distance: IMessageWriter<RenderDistanceRequested>,
+    mut select_hotbar: IMessageWriter<SelectHotbarRequested>,
+    mut keybind_actions: IMessageWriter<KeybindActionRequested>,
+    mut creative_give: IMessageWriter<CreativeGiveRequested>,
     player_map: Res<PlayerMap>,
     mut players: Query<(&mut PlayerInput, &mut PlayerLook)>,
 ) {
@@ -295,13 +328,13 @@ pub fn dispatch_incoming(
                 look.pitch = pitch.clamp(-89_f32.to_radians(), 89_f32.to_radians());
             }
             ClientMessage::SetRenderDistance(radius) => {
-                commands.write_message(RenderDistanceRequested {
+                render_distance.write(RenderDistanceRequested {
                     player_id: client_id,
                     radius: *radius,
                 });
             }
             ClientMessage::PlaceBlock { pos, kind, face } => {
-                commands.write_message(PlaceBlockRequested {
+                place_block.write(PlaceBlockRequested {
                     player_id: client_id,
                     pos: *pos,
                     kind: kind.clone(),
@@ -309,20 +342,20 @@ pub fn dispatch_incoming(
                 });
             }
             ClientMessage::BreakBlock { pos } => {
-                commands.write_message(BreakBlockRequested {
+                break_block.write(BreakBlockRequested {
                     player_id: client_id,
                     pos: *pos,
                 });
             }
             ClientMessage::UseBlock { pos, action } => {
-                commands.write_message(UseBlockRequested {
+                use_block.write(UseBlockRequested {
                     player_id: client_id,
                     pos: *pos,
                     action: action.clone(),
                 });
             }
             ClientMessage::SelectHotbar(index) => {
-                commands.write_message(SelectHotbarRequested {
+                select_hotbar.write(SelectHotbarRequested {
                     player_id: client_id,
                     index: *index,
                 });
@@ -343,7 +376,7 @@ pub fn dispatch_incoming(
                 });
             }
             ClientMessage::CreativeGive { name } => {
-                commands.write_message(CreativeGiveRequested {
+                creative_give.write(CreativeGiveRequested {
                     player_id: client_id,
                     name: name.clone(),
                 });
@@ -354,13 +387,13 @@ pub fn dispatch_incoming(
 }
 
 fn handle_player_join(
-    mut messages: MessageReader<PlayerJoined>,
+    mut messages: IMessageReader<PlayerJoined, Final>,
     mut outgoing: MessageWriter<OutgoingPacket>,
 ) {
-    for message in messages.read() {
+    for message in &mut messages {
         outgoing.write(OutgoingPacket::broadcast_except(
-            message.0,
-            ServerMessage::PlayerJoined(message.0),
+            message.payload().0,
+            ServerMessage::PlayerJoined(message.payload().0),
         ));
     }
 }

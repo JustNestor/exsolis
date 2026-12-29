@@ -17,8 +17,8 @@
 //! no weight blend to compute and the batch stays a single draw call.
 
 use bevy_log::{debug, warn};
-use rustc_hash::FxHashMap as HashMap;
 use glam::{Mat4, Vec3};
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::anim::{
     AnimChannel, AnimPath, AnimationClip, ClipRole, ClipStats, Joint, MAX_JOINTS, Skeleton,
@@ -1428,8 +1428,7 @@ mod tests {
         // Group the arm vertices by their bone and look at how far each group
         // moved. A per-bone offset error shows up as a group displacement of
         // metres; real animation keeps an arm-sized group within an arm.
-        let mut by_bone: HashMap<u16, Vec<(glam::Vec3, glam::Vec3)>> =
-            HashMap::default();
+        let mut by_bone: HashMap<u16, Vec<(glam::Vec3, glam::Vec3)>> = HashMap::default();
         for m in arms {
             for v in &m.vertices {
                 let joint = v.joint;

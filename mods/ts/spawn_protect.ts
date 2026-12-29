@@ -14,8 +14,8 @@ function deny_fx(x: i32, y: i32, z: i32): void {
 }
 
 export function protect_spawn(
-  place: MessageReader<PlaceBlockRequested>,
-  break_req: MessageReader<BreakBlockRequested>,
+  place: IMessageReader<PlaceBlockRequested>,
+  break_req: IMessageReader<BreakBlockRequested>,
 ): void {
   for (const msg of place) {
     const d = msg.mutate();
@@ -33,11 +33,4 @@ export function protect_spawn(
   }
 }
 
-export default {
-  messages: [PlaceBlockRequested, BreakBlockRequested],
-  update: protect_spawn,
-  intercept: [
-    { system: protect_spawn, message: "PlaceBlockRequested", priority: Priority.Normal },
-    { system: protect_spawn, message: "BreakBlockRequested", priority: Priority.Normal }
-  ]
-}
+export default [protect_spawn];

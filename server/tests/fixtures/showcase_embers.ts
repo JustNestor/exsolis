@@ -20,7 +20,7 @@
 // `Firebreak`, `FireState`) must be registered by the host — on a test
 // harness that means a `TsSchema`/`ComponentRegistry` fixture; on the real
 // server the engine components (`PlayerPosition`, `PlayerLook`, …) take
-// their place. `exsolis.generated.d.ts` (written by
+// their place. `exsolis.d.ts` (updated by
 // `ComponentRegistry::write_declarations`) provides the interfaces.
 //
 // Runs as-is under `server` test `showcase_embers_test` and is validated

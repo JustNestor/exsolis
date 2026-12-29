@@ -42,8 +42,8 @@ This makes interception non-scalable and inconsistent as we add messages/mod API
 1. **Scope:** server + mod messages; every message registered in server or mod is interceptable. Client later.
 2. **Macro/infra:** `#[derive(IMessage)]` replaces `#[derive(Message)]` in server. Own infra inspired by Bevy messages, not Bevy `Message` compatible.
 3. **Registration/wiring:** `app.add_imessage::<M>()` replaces `add_message::<M>()`. Dispatch placement is explicit via builder/set API (e.g. `add_imessage_in_set`/builder), no hidden ordering.
-4. **Dispatch model:** one dispatch system per message type, installed by `add_imessage`. It drains pending writes into contexts and executes registered interceptor systems in priority order.
-5. **Rust interceptor API:** real Bevy systems; `app.add_imessage_system(sys)` infers `M` and priority from `IMessageReader<M, P>` param. No message/priority registration args.
+4. **Dispatch model:** one dispatch system per message type, installed by `add_imessage`. It drains pending writes into contexts and executes Rust-registered interceptor systems for that message in priority order. TS engine-message interception currently uses a global TS bridge window (stage inboxes -> run TS update systems in global order -> apply results) with the same monotonic status/payload contract.
+5. **Rust interceptor API:** real Bevy systems; `app.add_imessage_system(sys)` infers `M` and priority from `IMessageReader<M, P>` param. No message/priority registration args. The `IMessageReader` must be the first system parameter.
 6. **Priority defaults:** Rust default is `Final` (`IMessageReader<M>` = `IMessageReader<M, Final>`). TS default is `Normal`. Intentional asymmetry.
 7. **Reader semantics:** `IMessageReader<M, Final>` yields only `Pass` contexts; non-Final yields all contexts (including Handled/Canceled). Final can access attachments/context.
 8. **Writer semantics:** `IMessageWriter<M>` enqueues to pending outbox; drained at dispatch point; no same-pass reentrancy.
@@ -185,6 +185,6 @@ Compiler infers message type + priority from signature. No manifest intercept en
 ## Related
 
 - ADR: `documentation/adr/0005-imessage-unified-interceptable-messages.md`
-- Supersedes/extends: `documentation/adr/0003-ts-message-interception.md`, `documentation/specs/ts-message-interception/spec.md`
+- Supersedes/extends: `documentation/adr/0003-ts-message-interception.md` (and the deleted `ts-message-interception` spec)
 - Related: `documentation/adr/0004-ts-engine-message-bridge.md`, `documentation/specs/ts-engine-message-types/spec.md`
 - Beads: `exsolis-1yq`

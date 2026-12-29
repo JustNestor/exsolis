@@ -301,10 +301,7 @@ impl McPack {
             let text = match std::fs::read_to_string(&path) {
                 Ok(text) => text,
                 Err(error) => {
-                    bevy_log::warn!(
-                        "McPack: cannot read item model {}: {error}",
-                        path.display()
-                    );
+                    bevy_log::warn!("McPack: cannot read item model {}: {error}", path.display());
                     continue;
                 }
             };
@@ -1163,7 +1160,9 @@ mod tests {
             return;
         }
         let pack = McPack::load(&root, "minecraft").expect("pack loads");
-        let model = pack.bake("stone", &HashMap::default()).expect("stone bakes");
+        let model = pack
+            .bake("stone", &HashMap::default())
+            .expect("stone bakes");
         assert_eq!(model.quads.len(), 6);
         assert_eq!(model.render_type, RenderType::Opaque);
         for q in &model.quads {
@@ -1204,14 +1203,18 @@ mod tests {
         let bottom = pack
             .bake_with_state(
                 "oak_door",
-                &[("half".to_string(), "lower".to_string())].into_iter().collect(),
+                &[("half".to_string(), "lower".to_string())]
+                    .into_iter()
+                    .collect(),
                 &mut report,
             )
             .expect("door bottom bakes");
         let top = pack
             .bake_with_state(
                 "oak_door",
-                &[("half".to_string(), "upper".to_string())].into_iter().collect(),
+                &[("half".to_string(), "upper".to_string())]
+                    .into_iter()
+                    .collect(),
                 &mut report,
             )
             .expect("door top bakes");

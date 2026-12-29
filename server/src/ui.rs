@@ -20,24 +20,20 @@
 //! mods/scripts.
 
 use bevy_app::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
+use rustc_hash::FxHashMap as HashMap;
 
-use exsolis_common::{
-    PlayerId, UI_DRAG_MAX_ID_LEN, UI_MAX_ACTION_LEN, UI_MAX_ID_LEN, UI_MAX_OPEN,
-};
+use exsolis_common::{PlayerId, UI_DRAG_MAX_ID_LEN, UI_MAX_ACTION_LEN, UI_MAX_ID_LEN, UI_MAX_OPEN};
 
+use crate::message_intercept::{Final, IMessageAppExt, IMessageReader, IMessageWriter};
 use crate::net::{GameplaySet, IncomingPacket, OutgoingPacket};
 
 pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<UiActionRequested>()
-            .add_message::<UiDragRequested>()
-            .add_message::<UiResyncRequested>()
-            .init_resource::<OpenScreens>()
+        app.init_resource::<OpenScreens>()
             .init_resource::<crate::ui_state::UiStateStore>()
             .add_systems(Update, dispatch_ui_packets.in_set(GameplaySet))
             // Needs to observe this frame's UiMount/UiHide traffic
@@ -48,13 +44,30 @@ impl Plugin for UiPlugin {
                 track_open_screens
                     .after(crate::ts_backend::ts_drain_system)
                     .before(crate::net::flush_outgoing),
-            )
-            .add_systems(
-                Update,
-                handle_ui_resync
-                    .after(dispatch_ui_packets)
-                    .before(crate::net::flush_outgoing),
             );
+
+        app.add_imessage::<UiActionRequested>()
+            .in_schedule(Update)
+            .after(dispatch_ui_packets)
+            .in_set(GameplaySet)
+            .build()
+            .expect("UiActionRequested dispatcher should install");
+        app.add_imessage::<UiDragRequested>()
+            .in_schedule(Update)
+            .after(dispatch_ui_packets)
+            .in_set(GameplaySet)
+            .build()
+            .expect("UiDragRequested dispatcher should install");
+        app.add_imessage::<UiResyncRequested>()
+            .in_schedule(Update)
+            .after(dispatch_ui_packets)
+            .in_set(GameplaySet)
+            .build()
+            .expect("UiResyncRequested dispatcher should install");
+        app.add_imessage_system(handle_ui_resync)
+            .expect("UiResyncRequested handler should register");
+        app.add_imessage_system(clear_player_ui_state)
+            .expect("PlayerLeaved UI cleanup handler should register");
     }
 }
 
@@ -65,7 +78,7 @@ impl Plugin for UiPlugin {
 /// (which never leaves the client, see `events.rs::CLIENT_CLOSE` on the
 /// client side — but see the note in `dispatch_ui_packets` about why the
 /// server still can't fully trust that).
-#[derive(Message, Debug, Clone)]
+#[derive(tesjit_schema::IMessage, Debug, Clone)]
 pub struct UiActionRequested {
     pub player_id: PlayerId,
     pub ui_id: String,
@@ -81,7 +94,7 @@ pub struct UiActionRequested {
 /// well-formed enough to be worth a mod's attention. All of that
 /// remaining validation belongs to whatever owns slot semantics in
 /// modding space.
-#[derive(Message, Debug, Clone)]
+#[derive(tesjit_schema::IMessage, Debug, Clone)]
 #[allow(dead_code)]
 pub struct UiDragRequested {
     pub player_id: PlayerId,
@@ -97,7 +110,7 @@ pub struct UiDragRequested {
 /// `handle_ui_resync` (a resync for a screen the store never had is a
 /// no-op, so a forged packet can at most bounce one full mount the server
 /// already sent this player).
-#[derive(Message, Debug, Clone)]
+#[derive(tesjit_schema::IMessage, Debug, Clone)]
 pub struct UiResyncRequested {
     pub player_id: PlayerId,
     pub ui_id: String,
@@ -164,8 +177,6 @@ impl OpenScreens {
 fn track_open_screens(
     mut outgoing: MessageReader<crate::net::OutgoingPacket>,
     mut screens: ResMut<OpenScreens>,
-    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
-    mut disconnects: MessageReader<crate::events::PlayerLeaved>,
 ) {
     use crate::net::{Payload, SendTarget};
     use exsolis_common::ServerMessage;
@@ -198,10 +209,16 @@ fn track_open_screens(
             }
         }
     }
+}
 
-    for leave in disconnects.read() {
-        screens.clear_player(leave.0);
-        ui_state.clear_player(leave.0);
+fn clear_player_ui_state(
+    mut disconnects: IMessageReader<crate::events::PlayerLeaved, Final>,
+    mut screens: ResMut<OpenScreens>,
+    mut ui_state: ResMut<crate::ui_state::UiStateStore>,
+) {
+    for leave in &mut disconnects {
+        screens.clear_player(leave.payload().0);
+        ui_state.clear_player(leave.payload().0);
     }
 }
 
@@ -217,9 +234,9 @@ fn track_open_screens(
 pub(crate) fn dispatch_ui_packets(
     mut incoming: MessageReader<IncomingPacket>,
     screens: Res<OpenScreens>,
-    mut ui_action: MessageWriter<UiActionRequested>,
-    mut ui_drag: MessageWriter<UiDragRequested>,
-    mut ui_resync: MessageWriter<UiResyncRequested>,
+    mut ui_action: IMessageWriter<UiActionRequested>,
+    mut ui_drag: IMessageWriter<UiDragRequested>,
+    mut ui_resync: IMessageWriter<UiResyncRequested>,
 ) {
     use exsolis_common::ClientMessage;
 
@@ -318,11 +335,12 @@ pub(crate) fn dispatch_ui_packets(
 /// store (see `UiStateStore::resync`). Runs after `dispatch_ui_packets`
 /// and before the outgoing flush, in the same frame the request arrived.
 fn handle_ui_resync(
-    mut requests: MessageReader<UiResyncRequested>,
+    mut requests: IMessageReader<UiResyncRequested, Final>,
     mut ui_state: ResMut<crate::ui_state::UiStateStore>,
     mut outgoing: MessageWriter<OutgoingPacket>,
 ) {
-    for req in requests.read() {
+    for request in &mut requests {
+        let req = request.payload();
         if !ui_state.resync(&mut outgoing, req.player_id, &req.ui_id) {
             warn!(
                 "ui: {} requested resync of unknown screen `{}`, ignoring",

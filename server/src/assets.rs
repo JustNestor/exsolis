@@ -32,6 +32,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     PlayerMap,
+    message_intercept::IMessageWriter,
     net::{self, IncomingPacket, OutgoingPacket},
 };
 
@@ -411,16 +412,16 @@ pub fn request_load(
     ));
 }
 
-fn handle_asset_packets(
+pub(crate) fn handle_asset_packets(
     mut incoming: MessageReader<IncomingPacket>,
     catalog: Res<AssetCatalog>,
     mut http: ResMut<AssetHttpService>,
     mut pending: ResMut<PendingAssetJoins>,
     mut outgoing: MessageWriter<OutgoingPacket>,
-    mut commands: Commands,
     mut player_map: ResMut<PlayerMap>,
     mut joining: ResMut<crate::events::JoiningPlayers>,
-    mut spawns: MessageWriter<crate::entities::SpawnEntityRequest>,
+    mut spawns: IMessageWriter<crate::entities::SpawnEntityRequest>,
+    mut joined: IMessageWriter<crate::events::PlayerJoined>,
     blocks: Res<crate::blocks::ServerBlocks>,
     positions: Query<(&crate::chunks::PlayerPosition, &crate::movement::PlayerLook)>,
 ) {
@@ -453,12 +454,12 @@ fn handle_asset_packets(
             ClientMessage::AssetSyncComplete if pending.0.remove(&packet.player_id) => {
                 crate::events::spawn_joined_player(
                     packet.player_id,
-                    &mut commands,
                     &mut player_map,
                     &mut joining,
                     &positions,
                     &mut outgoing,
                     &mut spawns,
+                    &mut joined,
                     &blocks,
                 );
             }
@@ -904,15 +905,21 @@ mod tests {
             checksum,
         };
         let catalog = AssetCatalog {
-            assets: [(requested.path.clone(), requested.clone())].into_iter().collect(),
+            assets: [(requested.path.clone(), requested.clone())]
+                .into_iter()
+                .collect(),
             files: [(requested.path.clone(), file)].into_iter().collect(),
             disk_state: HashMap::default(),
             last_scan: Instant::now(),
             delta_cache: RwLock::new(HashMap::default()),
         };
 
-        let (bytes1, included1) = catalog.make_delta(std::slice::from_ref(&requested)).unwrap();
-        let (bytes2, included2) = catalog.make_delta(std::slice::from_ref(&requested)).unwrap();
+        let (bytes1, included1) = catalog
+            .make_delta(std::slice::from_ref(&requested))
+            .unwrap();
+        let (bytes2, included2) = catalog
+            .make_delta(std::slice::from_ref(&requested))
+            .unwrap();
         assert_eq!(included1, vec![requested.clone()]);
         assert_eq!(included2, vec![requested]);
         assert_eq!(bytes1, bytes2);

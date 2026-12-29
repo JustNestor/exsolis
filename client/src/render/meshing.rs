@@ -215,7 +215,10 @@ pub(super) fn queue_chunk_meshing(
         });
     }
 
-    for (entity, chunk) in candidates.into_iter().take(MAX_MESH_TASKS_STARTED_PER_FRAME) {
+    for (entity, chunk) in candidates
+        .into_iter()
+        .take(MAX_MESH_TASKS_STARTED_PER_FRAME)
+    {
         let mut neighbor_chunks = HashMap::with_capacity_and_hasher(7, Default::default());
         neighbor_chunks.insert(IVec3::ZERO, chunk.clone());
         let mut seen_mask = 0u8;

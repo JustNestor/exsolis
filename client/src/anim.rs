@@ -21,9 +21,9 @@
 //! to the joint count (62) and not the node count (1908).
 
 use bevy_ecs::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
 use bevy_log::{debug, warn};
 use glam::{EulerRot, Mat4, Quat, Vec3};
+use rustc_hash::FxHashMap as HashMap;
 
 pub mod rig;
 
@@ -1533,7 +1533,9 @@ models/test.glb
                     easing: Easing::Linear,
                     mask: Mask::Full,
                 },
-            )].into_iter().collect(),
+            )]
+            .into_iter()
+            .collect(),
         };
         assert_eq!(skeleton.clip_index_by_name("door_open"), Some(1));
         assert_eq!(skeleton.clip_index_by_name("door_closed"), Some(0));

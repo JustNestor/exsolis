@@ -27,11 +27,12 @@ We want every server/mod message to be interceptable with one coherent model, wh
    - Dispatch wiring is explicit (builder/set API, e.g. `add_imessage_in_set`/builder), not hidden default ordering.
    - No same-pass reentrancy: `IMessageWriter<M>` enqueues to a pending outbox drained at dispatch point.
 
-3. **Interceptors are real Bevy systems executed by a per-message dispatcher.**
+3. **Interceptors are real systems; Rust and TS use different execution bridges with the same contract.**
    - `add_imessage::<M>()` installs one dispatch system for `M` at the declared schedule point.
-   - The dispatcher drains pending writes into message contexts, then runs registered interceptor systems in priority order.
-   - Non-Final interceptors run in deterministic order (`priority`, registration order; TS side includes mod identity where applicable). `Final` runs after non-Final; multiple `Final` handlers are allowed and their relative order is not guaranteed.
-   - Interceptors are full Bevy systems (`Query/Res/ResMut/Commands/World` access allowed).
+   - The Rust dispatcher drains pending writes into message contexts, then runs Rust-registered interceptor systems for that message in priority order.
+   - Non-Final interceptors run in deterministic order. For Rust dispatcher systems this is `(priority, registration order)`. `Final` runs after non-Final; multiple `Final` handlers are allowed and their relative order is not guaranteed.
+   - TS engine-message interceptors currently run in a global TS bridge window (`ts_tick_system`): engine inboxes are staged, TS update systems run in global deterministic order `(priority, mod_name, declaration_order)`, and resulting status/payload updates are applied back to message records. This preserves the same status/payload semantics but is not per-message Rust dispatcher registration.
+   - Interceptors are full systems in their runtime (`Query/Res/ResMut/Commands/World` for Rust systems; TS ECS/runtime host access for TS systems).
 
 4. **Priority is carried by `IMessageReader<M, P>` type signature.**
    - Rust: `fn sys(msgs: IMessageReader<MyMsg, Early>, q: Query<...>)`.

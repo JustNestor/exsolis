@@ -2,7 +2,7 @@
 
 - Status: proposed
 - Date: 2026-12-28
-- Related: ADR-0002 (stateless TS mods / ECS-only API), documentation/specs/ts-message-interception/spec.md, exsolis-zyy (closures backlog)
+- Related: ADR-0002 (stateless TS mods / ECS-only API), exsolis-zyy (closures backlog). Superseded by ADR-0005 / `documentation/specs/imessage/spec.md`.
 
 ## Context
 
@@ -79,6 +79,6 @@ Engine request/intent flows are currently Bevy messages consumed directly by Rus
   - Auto-normal registration means message-reading systems participate in intercept phase by default.
 
 - Follow-up:
-  - Implement `documentation/specs/ts-message-interception/spec.md`.
+  - Implement `documentation/specs/imessage/spec.md` (superseding ts-message-interception).
   - Define exact wire/runtime representation for enums and message schemas.
   - Add closures later only as ergonomics (exsolis-zyy), not required.

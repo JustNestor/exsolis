@@ -460,7 +460,9 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
         body: &[Stmt],
     ) {
         let reader_ptr = b.use_var(self.vars[reader]);
-        let len_sig = self.sig_of("__tesjit_msg_len").expect("__tesjit_msg_len declared");
+        let len_sig = self
+            .sig_of("__tesjit_msg_len")
+            .expect("__tesjit_msg_len declared");
         let len_ref = self.module.declare_func_in_func(len_sig.id, b.func);
         let len_call = b.ins().call(len_ref, &[reader_ptr]);
         let count = b.inst_results(len_call)[0];
@@ -483,7 +485,9 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
         b.switch_to_block(body_block);
         b.seal_block(body_block);
         let i = b.use_var(index);
-        let ctx_sig = self.sig_of("__tesjit_msg_ctx").expect("__tesjit_msg_ctx declared");
+        let ctx_sig = self
+            .sig_of("__tesjit_msg_ctx")
+            .expect("__tesjit_msg_ctx declared");
         let ctx_ref = self.module.declare_func_in_func(ctx_sig.id, b.func);
         let ctx_call = b.ins().call(ctx_ref, &[reader_ptr, i]);
         let ctx = b.inst_results(ctx_call)[0];
@@ -1069,7 +1073,9 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
             }
             ExprKind::MessageMutate { ctx, .. } => {
                 let ctx_ptr = self.expr(b, ctx);
-                let sig = self.sig_of("__tesjit_msg_mutate").expect("__tesjit_msg_mutate declared");
+                let sig = self
+                    .sig_of("__tesjit_msg_mutate")
+                    .expect("__tesjit_msg_mutate declared");
                 let fref = self.module.declare_func_in_func(sig.id, b.func);
                 let call = b.ins().call(fref, &[ctx_ptr]);
                 b.inst_results(call)[0]
@@ -1077,8 +1083,14 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
             ExprKind::MessageSetStatus { ctx, status } => {
                 let ctx_ptr = self.expr(b, ctx);
                 let status_v = self.expr(b, status);
-                let status_v = if status.ty == Ty::I32 { status_v } else { Self::adapt(b, &status.ty, &Ty::I32, status_v) };
-                let sig = self.sig_of("__tesjit_msg_set_status").expect("__tesjit_msg_set_status declared");
+                let status_v = if status.ty == Ty::I32 {
+                    status_v
+                } else {
+                    Self::adapt(b, &status.ty, &Ty::I32, status_v)
+                };
+                let sig = self
+                    .sig_of("__tesjit_msg_set_status")
+                    .expect("__tesjit_msg_set_status declared");
                 let fref = self.module.declare_func_in_func(sig.id, b.func);
                 b.ins().call(fref, &[ctx_ptr, status_v]);
                 b.ins().iconst(types::I32, 0)
@@ -1087,31 +1099,52 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
                 let ctx_ptr = self.expr(b, ctx);
                 b.ins().load(types::I32, mem_flags(), ctx_ptr, 8)
             }
-            ExprKind::MessageWrite { writer, payload, payload_size, payload_align, .. } => {
+            ExprKind::MessageWrite {
+                writer,
+                payload,
+                payload_size,
+                payload_align,
+                ..
+            } => {
                 let writer_ptr = self.expr(b, writer);
                 let payload_ptr = self.expr(b, payload);
                 let size_v = b.ins().iconst(types::I64, *payload_size as i64);
                 let align_v = b.ins().iconst(types::I64, *payload_align as i64);
-                let sig = self.sig_of("__tesjit_msg_write").expect("__tesjit_msg_write declared");
+                let sig = self
+                    .sig_of("__tesjit_msg_write")
+                    .expect("__tesjit_msg_write declared");
                 let fref = self.module.declare_func_in_func(sig.id, b.func);
-                b.ins().call(fref, &[writer_ptr, payload_ptr, size_v, align_v]);
+                b.ins()
+                    .call(fref, &[writer_ptr, payload_ptr, size_v, align_v]);
                 b.ins().iconst(types::I32, 0)
             }
-            ExprKind::MessageAttach { ctx, value, type_key, size, align, .. } => {
+            ExprKind::MessageAttach {
+                ctx,
+                value,
+                type_key,
+                size,
+                align,
+                ..
+            } => {
                 let ctx_ptr = self.expr(b, ctx);
                 let value_ptr = self.expr(b, value);
                 let key_v = b.ins().iconst(types::I64, *type_key as i64);
                 let size_v = b.ins().iconst(types::I64, *size as i64);
                 let align_v = b.ins().iconst(types::I64, *align as i64);
-                let sig = self.sig_of("__tesjit_msg_attach").expect("__tesjit_msg_attach declared");
+                let sig = self
+                    .sig_of("__tesjit_msg_attach")
+                    .expect("__tesjit_msg_attach declared");
                 let fref = self.module.declare_func_in_func(sig.id, b.func);
-                b.ins().call(fref, &[ctx_ptr, key_v, value_ptr, size_v, align_v]);
+                b.ins()
+                    .call(fref, &[ctx_ptr, key_v, value_ptr, size_v, align_v]);
                 b.ins().iconst(types::I32, 0)
             }
             ExprKind::MessageHas { ctx, type_key, .. } => {
                 let ctx_ptr = self.expr(b, ctx);
                 let key_v = b.ins().iconst(types::I64, *type_key as i64);
-                let sig = self.sig_of("__tesjit_msg_has").expect("__tesjit_msg_has declared");
+                let sig = self
+                    .sig_of("__tesjit_msg_has")
+                    .expect("__tesjit_msg_has declared");
                 let fref = self.module.declare_func_in_func(sig.id, b.func);
                 let call = b.ins().call(fref, &[ctx_ptr, key_v]);
                 b.inst_results(call)[0]
@@ -1119,7 +1152,9 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
             ExprKind::MessageGet { ctx, type_key, .. } => {
                 let ctx_ptr = self.expr(b, ctx);
                 let key_v = b.ins().iconst(types::I64, *type_key as i64);
-                let sig = self.sig_of("__tesjit_msg_get").expect("__tesjit_msg_get declared");
+                let sig = self
+                    .sig_of("__tesjit_msg_get")
+                    .expect("__tesjit_msg_get declared");
                 let fref = self.module.declare_func_in_func(sig.id, b.func);
                 let call = b.ins().call(fref, &[ctx_ptr, key_v]);
                 b.inst_results(call)[0]
@@ -1520,7 +1555,11 @@ impl<'s, 'm> FnLowerer<'s, 'm> {
                 }
                 _ => unreachable!("checker rejected {op:?} on string"),
             },
-            Ty::Array(_) | Ty::Ptr | Ty::MessageReader(_) | Ty::MessageWriter(_) | Ty::MessageCtx(_) => unreachable!("no operators on handles in v1"),
+            Ty::Array(_)
+            | Ty::Ptr
+            | Ty::MessageReader(_)
+            | Ty::MessageWriter(_)
+            | Ty::MessageCtx(_) => unreachable!("no operators on handles in v1"),
             Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64 | Ty::U8 | Ty::U16 | Ty::U32 | Ty::U64 => {
                 // Signedness follows the operand type: unsigned division,
                 // remainder, right shift and comparisons use the `_U` family.

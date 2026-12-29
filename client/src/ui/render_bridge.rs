@@ -26,8 +26,8 @@
 //! (where `ComputedNode`/`UiGlobalTransform`/`TextLayoutInfo` are finalized
 //! for this frame) — see `UiRenderBridgePlugin`.
 
-use std::collections::HashSet;
 use rustc_hash::FxHashMap as HashMap;
+use std::collections::HashSet;
 use std::num::NonZero;
 
 use bevy_app::prelude::*;

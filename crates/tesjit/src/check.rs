@@ -89,10 +89,8 @@ impl<'a> Lowerer<'a> {
 
     /// Parse `export default { ... }` manifest.
     ///
-    /// Supports:
-    /// - `messages: [MsgA, MsgB]` (message type names)
-    /// - `intercept: [{ system, message, priority? }, ...]`
-    /// - legacy stage mappings like `update: myFn` (kept for backward compat)
+    /// Supports legacy stage mappings and message declarations while
+    /// signature-first systems use `export default [systemA, systemB]`.
     fn parse_default_export(&mut self, obj: &oxc_ast::ast::ObjectExpression<'_>) {
         for prop in &obj.properties {
             let ObjectPropertyKind::ObjectProperty(p) = prop else {
@@ -111,51 +109,48 @@ impl<'a> Lowerer<'a> {
             match key.as_str() {
                 "messages" => self.parse_manifest_messages(&p.value, p.span),
                 "intercept" => self.parse_manifest_intercepts(&p.value, p.span),
-                _ => {
-                    // Existing behavior: stage -> function name, or array of names.
-                    match &p.value {
-                        Expression::Identifier(id) => {
-                            let fn_name = id.name.to_string();
-                            self.systems.push(SystemExport {
-                                stage: format!("{key}\0{fn_name}"),
-                                fn_index: usize::MAX,
-                                fn_name,
-                            });
-                        }
-                        Expression::ArrayExpression(arr) => {
-                            for el in &arr.elements {
-                                match el {
-                                    oxc_ast::ast::ArrayExpressionElement::Identifier(id) => {
-                                        let fn_name = id.name.to_string();
-                                        self.systems.push(SystemExport {
-                                            stage: format!("{key}\0{fn_name}"),
-                                            fn_index: usize::MAX,
-                                            fn_name,
-                                        });
-                                    }
-                                    oxc_ast::ast::ArrayExpressionElement::SpreadElement(s) => {
-                                        self.at(s.span, "spread is not supported in system arrays");
-                                    }
-                                    oxc_ast::ast::ArrayExpressionElement::Elision(s) => {
-                                        self.at(s.span, "holes are not supported in system arrays");
-                                    }
-                                    other => {
-                                        if let Some(expr) = other.as_expression() {
-                                            self.at(expr.span(), "export default system arrays must contain function names");
-                                        } else {
-                                            self.at(p.span, "export default system arrays must contain function names");
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        _ => {
-                            self.at(
-                                p.span,
-                                "export default values must be function names (or use `messages`/`intercept` manifest arrays)",
-                            );
-                            continue;
-                        }
+                _ => match &p.value {
+                    Expression::Identifier(id) => {
+                        let fn_name = id.name.to_string();
+                        self.systems.push(SystemExport {
+                            stage: format!("{key}\0{fn_name}"),
+                            fn_index: usize::MAX,
+                            fn_name,
+                        });
+                    }
+                    Expression::ArrayExpression(arr) => self.parse_system_array(arr, &key),
+                    _ => self.at(
+                        p.span,
+                        "export default values must be function names (or use `messages`/`intercept` manifest arrays)",
+                    ),
+                },
+            }
+        }
+    }
+
+    fn parse_system_array(&mut self, arr: &oxc_ast::ast::ArrayExpression<'_>, stage: &str) {
+        for el in &arr.elements {
+            match el {
+                oxc_ast::ast::ArrayExpressionElement::Identifier(id) => {
+                    let fn_name = id.name.to_string();
+                    self.systems.push(SystemExport {
+                        stage: format!("{stage}\0{fn_name}"),
+                        fn_index: usize::MAX,
+                        fn_name,
+                    });
+                }
+                oxc_ast::ast::ArrayExpressionElement::SpreadElement(s) => {
+                    self.at(s.span, "spread is not supported in system arrays");
+                }
+                oxc_ast::ast::ArrayExpressionElement::Elision(s) => {
+                    self.at(s.span, "holes are not supported in system arrays");
+                }
+                other => {
+                    if let Some(expr) = other.as_expression() {
+                        self.at(
+                            expr.span(),
+                            "export default system arrays must contain function names",
+                        );
                     }
                 }
             }
@@ -208,10 +203,7 @@ impl<'a> Lowerer<'a> {
                     self.at(s.span, "holes are not supported in `intercept`");
                 }
                 other => {
-                    self.at(
-                        other.span(),
-                        "`intercept` entries must be object literals",
-                    );
+                    self.at(other.span(), "`intercept` entries must be object literals");
                 }
             }
         }
@@ -267,7 +259,10 @@ impl<'a> Lowerer<'a> {
         }
 
         let Some((system_name, _)) = system_name else {
-            self.at(obj.span, "intercept entry is missing required `system` field");
+            self.at(
+                obj.span,
+                "intercept entry is missing required `system` field",
+            );
             return;
         };
         let Some((message, _)) = message else {
@@ -299,11 +294,12 @@ impl<'a> Lowerer<'a> {
             Expression::Identifier(id) => id.name.to_string(),
             Expression::StaticMemberExpression(m) => {
                 // Accept Priority.Early (preferred). Optionally enforce object name.
-                let obj_is_priority = matches!(&m.object, Expression::Identifier(id) if id.name == "Priority");
+                let obj_is_priority =
+                    matches!(&m.object, Expression::Identifier(id) if id.name == "Priority");
                 if !obj_is_priority {
                     self.at(
                         span,
-                        "`priority` must be `Priority.First|Early|Normal|Late|Last`",
+                        "`priority` must be `Priority.First|Early|Normal|Late|Last|Final`",
                     );
                     return None;
                 }
@@ -312,7 +308,7 @@ impl<'a> Lowerer<'a> {
             _ => {
                 self.at(
                     span,
-                    "`priority` must be `Priority.First|Early|Normal|Late|Last`",
+                    "`priority` must be `Priority.First|Early|Normal|Late|Last|Final`",
                 );
                 return None;
             }
@@ -322,7 +318,7 @@ impl<'a> Lowerer<'a> {
             None => {
                 self.at(
                     span,
-                    "`priority` must be one of `Priority.First|Early|Normal|Late|Last`",
+                    "`priority` must be one of `Priority.First|Early|Normal|Late|Last|Final`",
                 );
                 None
             }
@@ -455,10 +451,7 @@ impl<'a> Lowerer<'a> {
             source.to_owned()
         };
         let Some(specifiers) = &import.specifiers else {
-            self.at(
-                import.span,
-                "`import type` must name at least one type",
-            );
+            self.at(import.span, "`import type` must name at least one type");
             return;
         };
         for spec in specifiers {
@@ -606,14 +599,17 @@ impl<'a> Lowerer<'a> {
                 Statement::ImportDeclaration(import) => {
                     self.lower_import(import);
                 }
-                // export default { update: foo } — collect system schedule.
-                Statement::ExportDefaultDeclaration(e) => {
-                    if let oxc_ast::ast::ExportDefaultDeclarationKind::ObjectExpression(obj) =
-                        &e.declaration
-                    {
+                // Collect legacy object manifests and signature-first system arrays.
+                Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                    oxc_ast::ast::ExportDefaultDeclarationKind::ObjectExpression(obj) => {
                         self.parse_default_export(obj);
                     }
-                }
+                    other => {
+                        if let Some(Expression::ArrayExpression(arr)) = other.as_expression() {
+                            self.parse_system_array(arr, "update");
+                        }
+                    }
+                },
                 Statement::VariableDeclaration(d) => {
                     self.reject_top_level_var(d.span);
                 }
@@ -790,6 +786,35 @@ impl<'a> Lowerer<'a> {
             }
         }
 
+        let mut inferred_intercepts = Vec::new();
+        for system in &systems {
+            let Some(function) = functions.get(system.fn_index) else {
+                continue;
+            };
+            for frame_load in &function.frame_loads {
+                let FrameLoadKind::MessageReader {
+                    message, priority, ..
+                } = &frame_load.kind
+                else {
+                    continue;
+                };
+                if intercepts
+                    .iter()
+                    .any(|ic| ic.system_name == system.fn_name && ic.message == *message)
+                {
+                    continue;
+                }
+                inferred_intercepts.push(InterceptExport {
+                    system_name: system.fn_name.clone(),
+                    fn_index: system.fn_index,
+                    message: message.clone(),
+                    priority: *priority,
+                    span: function.span,
+                });
+            }
+        }
+        intercepts.extend(inferred_intercepts);
+
         Module {
             functions,
             components: std::mem::take(&mut self.components),
@@ -868,9 +893,18 @@ impl<'a> Lowerer<'a> {
                 Ty::MessageReader(inner) => {
                     local.indirect = true;
                     let (message, layout) = message_type_info(inner);
+                    let priority = f.params.items[i]
+                        .type_annotation
+                        .as_ref()
+                        .and_then(|annotation| message_reader_priority(&annotation.type_annotation))
+                        .unwrap_or(Priority::Normal);
                     frame_loads.push(FrameLoad {
                         local: i,
-                        kind: FrameLoadKind::MessageReader { message, layout },
+                        kind: FrameLoadKind::MessageReader {
+                            message,
+                            layout,
+                            priority,
+                        },
                     });
                 }
                 Ty::MessageWriter(inner) => {
@@ -1110,7 +1144,10 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                     let reader_slot = match iterable.kind {
                         ExprKind::Local(slot) => slot,
                         _ => {
-                            self.at(f.right.span(), "message iteration requires a MessageReader parameter");
+                            self.at(
+                                f.right.span(),
+                                "message iteration requires an IMessageReader parameter",
+                            );
                             return None;
                         }
                     };
@@ -1774,10 +1811,11 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                             "Normal" => 2i64,
                             "Late" => 3i64,
                             "Last" => 4i64,
+                            "Final" => 5i64,
                             _ => {
                                 return self.poison(
                                     m.span,
-                                    "Priority must be First, Early, Normal, Late, or Last",
+                                    "Priority must be First, Early, Normal, Late, Last, or Final",
                                 );
                             }
                         };
@@ -1790,7 +1828,11 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                     let Some(field) = layout.field(m.property.name.as_str()) else {
                         return self.poison(
                             m.span,
-                            format!("{} has no field `{}`", layout.name, m.property.name.as_str()),
+                            format!(
+                                "{} has no field `{}`",
+                                layout.name,
+                                m.property.name.as_str()
+                            ),
                         );
                     };
                     match self.field_place(&target, m.property.name.as_str()) {
@@ -2253,125 +2295,233 @@ impl<'a, 'l> FnCtx<'a, 'l> {
                         Ty::MessageWriter(inner) => {
                             if mname == "write" {
                                 if c.arguments.len() != 1 {
-                                    return self.poison(c.span, "writer.write(payload) takes exactly one argument");
+                                    return self.poison(
+                                        c.span,
+                                        "writer.write(payload) takes exactly one argument",
+                                    );
                                 }
-                                let Some(arg) = c.arguments.first().and_then(|a| a.as_expression()) else {
-                                    return self.poison(c.span, "spread write arguments are unsupported");
+                                let Some(arg) = c.arguments.first().and_then(|a| a.as_expression())
+                                else {
+                                    return self
+                                        .poison(c.span, "spread write arguments are unsupported");
                                 };
                                 let payload = self.expr(arg, Some((**inner).clone()));
                                 if payload.ty != **inner {
                                     // Allow same struct layout/name match for ergonomics.
                                     if payload.ty.name() != inner.name() {
-                                        self.at(arg.span(), format!("writer.write expects {}, found {}", inner.name(), payload.ty.name()));
+                                        self.at(
+                                            arg.span(),
+                                            format!(
+                                                "writer.write expects {}, found {}",
+                                                inner.name(),
+                                                payload.ty.name()
+                                            ),
+                                        );
                                     }
                                 }
-                                let message = inner.struct_layout().map(|l| l.name.clone()).unwrap_or_else(|| inner.name().into_owned());
-                                let (payload_size, payload_align) = inner.struct_layout().map(|l| (l.size, l.align)).unwrap_or((8, 8));
+                                let message = inner
+                                    .struct_layout()
+                                    .map(|l| l.name.clone())
+                                    .unwrap_or_else(|| inner.name().into_owned());
+                                let (payload_size, payload_align) = inner
+                                    .struct_layout()
+                                    .map(|l| (l.size, l.align))
+                                    .unwrap_or((8, 8));
                                 return Expr::new(
-                                    ExprKind::MessageWrite { writer: Box::new(recv), payload: Box::new(payload), message, payload_size, payload_align },
+                                    ExprKind::MessageWrite {
+                                        writer: Box::new(recv),
+                                        payload: Box::new(payload),
+                                        message,
+                                        payload_size,
+                                        payload_align,
+                                    },
                                     Ty::Void,
                                     c.span,
                                 );
                             }
-                            return self.poison(c.span, format!("unknown MessageWriter method `{mname}`"));
+                            return self
+                                .poison(c.span, format!("unknown MessageWriter method `{mname}`"));
                         }
                         Ty::MessageCtx(inner) => {
                             match mname {
                                 "mutate" => {
                                     if !c.arguments.is_empty() {
-                                        return self.poison(c.span, "msg.mutate() takes no arguments");
+                                        return self
+                                            .poison(c.span, "msg.mutate() takes no arguments");
                                     }
                                     let Some(layout) = inner.struct_layout() else {
                                         return self.poison(c.span, format!("msg.mutate() requires a struct message payload, found {}", inner.name()));
                                     };
                                     return Expr::new(
-                                        ExprKind::MessageMutate { ctx: Box::new(recv), layout: layout.clone() },
+                                        ExprKind::MessageMutate {
+                                            ctx: Box::new(recv),
+                                            layout: layout.clone(),
+                                        },
                                         Ty::Mut(Box::new(Ty::Struct(layout))),
                                         c.span,
                                     );
                                 }
                                 "set_status" => {
                                     if c.arguments.len() != 1 {
-                                        return self.poison(c.span, "msg.set_status(status) takes exactly one argument");
+                                        return self.poison(
+                                            c.span,
+                                            "msg.set_status(status) takes exactly one argument",
+                                        );
                                     }
-                                    let Some(arg) = c.arguments.first().and_then(|a| a.as_expression()) else {
-                                        return self.poison(c.span, "spread set_status arguments are unsupported");
+                                    let Some(arg) =
+                                        c.arguments.first().and_then(|a| a.as_expression())
+                                    else {
+                                        return self.poison(
+                                            c.span,
+                                            "spread set_status arguments are unsupported",
+                                        );
                                     };
                                     let status = self.expr(arg, Some(Ty::I32));
                                     if !status.ty.is_integer() {
                                         self.at(arg.span(), "message status must be an integer/MessageStatus enum value");
                                     }
                                     return Expr::new(
-                                        ExprKind::MessageSetStatus { ctx: Box::new(recv), status: Box::new(status) },
+                                        ExprKind::MessageSetStatus {
+                                            ctx: Box::new(recv),
+                                            status: Box::new(status),
+                                        },
                                         Ty::Void,
                                         c.span,
                                     );
                                 }
                                 "status" => {
                                     if !c.arguments.is_empty() {
-                                        return self.poison(c.span, "msg.status() takes no arguments");
+                                        return self
+                                            .poison(c.span, "msg.status() takes no arguments");
                                     }
                                     return Expr::new(
-                                        ExprKind::MessageStatusGet { ctx: Box::new(recv) },
+                                        ExprKind::MessageStatusGet {
+                                            ctx: Box::new(recv),
+                                        },
                                         Ty::I32,
                                         c.span,
                                     );
                                 }
                                 "attach" => {
                                     if c.arguments.len() != 1 {
-                                        return self.poison(c.span, "msg.attach(value) takes exactly one argument");
+                                        return self.poison(
+                                            c.span,
+                                            "msg.attach(value) takes exactly one argument",
+                                        );
                                     }
-                                    let Some(arg) = c.arguments.first().and_then(|a| a.as_expression()) else {
-                                        return self.poison(c.span, "spread attach arguments are unsupported");
+                                    let Some(arg) =
+                                        c.arguments.first().and_then(|a| a.as_expression())
+                                    else {
+                                        return self.poison(
+                                            c.span,
+                                            "spread attach arguments are unsupported",
+                                        );
                                     };
                                     let value = self.expr(arg, None);
-                                    let type_name = value.ty.struct_layout().map(|l| l.name.clone()).unwrap_or_else(|| value.ty.name().into_owned());
+                                    let type_name = value
+                                        .ty
+                                        .struct_layout()
+                                        .map(|l| l.name.clone())
+                                        .unwrap_or_else(|| value.ty.name().into_owned());
                                     let type_key = crate::runtime::msg_type_key(&type_name);
-                                    let (size, align) = value.ty.struct_layout().map(|l| (l.size, l.align)).unwrap_or((8, 8));
+                                    let (size, align) = value
+                                        .ty
+                                        .struct_layout()
+                                        .map(|l| (l.size, l.align))
+                                        .unwrap_or((8, 8));
                                     return Expr::new(
-                                        ExprKind::MessageAttach { ctx: Box::new(recv), value: Box::new(value), type_name, type_key, size, align },
+                                        ExprKind::MessageAttach {
+                                            ctx: Box::new(recv),
+                                            value: Box::new(value),
+                                            type_name,
+                                            type_key,
+                                            size,
+                                            align,
+                                        },
                                         Ty::Void,
                                         c.span,
                                     );
                                 }
                                 "has" => {
                                     if !c.arguments.is_empty() {
-                                        return self.poison(c.span, "msg.has<T>() takes no arguments");
+                                        return self
+                                            .poison(c.span, "msg.has<T>() takes no arguments");
                                     }
                                     let Some(args) = c.type_arguments.as_ref() else {
-                                        return self.poison(c.span, "msg.has<T>() requires an explicit type argument");
+                                        return self.poison(
+                                            c.span,
+                                            "msg.has<T>() requires an explicit type argument",
+                                        );
                                     };
-                                    if args.params.len() != 1 { return self.poison(c.span, "msg.has<T>() requires exactly one type"); }
-                                    let ty = match self.lowerer.resolve_ty(&args.params[0]) { Ok(t)=>t, Err(e)=>return self.poison(c.span,e.to_string()) };
-                                    let type_name = ty.struct_layout().map(|l| l.name.clone()).unwrap_or_else(|| ty.name().into_owned());
+                                    if args.params.len() != 1 {
+                                        return self.poison(
+                                            c.span,
+                                            "msg.has<T>() requires exactly one type",
+                                        );
+                                    }
+                                    let ty = match self.lowerer.resolve_ty(&args.params[0]) {
+                                        Ok(t) => t,
+                                        Err(e) => return self.poison(c.span, e.to_string()),
+                                    };
+                                    let type_name = ty
+                                        .struct_layout()
+                                        .map(|l| l.name.clone())
+                                        .unwrap_or_else(|| ty.name().into_owned());
                                     let type_key = crate::runtime::msg_type_key(&type_name);
                                     return Expr::new(
-                                        ExprKind::MessageHas { ctx: Box::new(recv), type_name, type_key },
+                                        ExprKind::MessageHas {
+                                            ctx: Box::new(recv),
+                                            type_name,
+                                            type_key,
+                                        },
                                         Ty::Bool,
                                         c.span,
                                     );
                                 }
                                 "get" => {
                                     if !c.arguments.is_empty() {
-                                        return self.poison(c.span, "msg.get<T>() takes no arguments");
+                                        return self
+                                            .poison(c.span, "msg.get<T>() takes no arguments");
                                     }
                                     let Some(args) = c.type_arguments.as_ref() else {
-                                        return self.poison(c.span, "msg.get<T>() requires an explicit type argument");
+                                        return self.poison(
+                                            c.span,
+                                            "msg.get<T>() requires an explicit type argument",
+                                        );
                                     };
-                                    if args.params.len() != 1 { return self.poison(c.span, "msg.get<T>() requires exactly one type"); }
-                                    let ty = match self.lowerer.resolve_ty(&args.params[0]) { Ok(t)=>t, Err(e)=>return self.poison(c.span,e.to_string()) };
+                                    if args.params.len() != 1 {
+                                        return self.poison(
+                                            c.span,
+                                            "msg.get<T>() requires exactly one type",
+                                        );
+                                    }
+                                    let ty = match self.lowerer.resolve_ty(&args.params[0]) {
+                                        Ok(t) => t,
+                                        Err(e) => return self.poison(c.span, e.to_string()),
+                                    };
                                     let layout = ty.struct_layout();
-                                    let type_name = layout.as_ref().map(|l| l.name.clone()).unwrap_or_else(|| ty.name().into_owned());
+                                    let type_name = layout
+                                        .as_ref()
+                                        .map(|l| l.name.clone())
+                                        .unwrap_or_else(|| ty.name().into_owned());
                                     let type_key = crate::runtime::msg_type_key(&type_name);
                                     // Return Option<T> (tagged 16-byte option block) for typed access.
                                     return Expr::new(
-                                        ExprKind::MessageGet { ctx: Box::new(recv), type_name, type_key, layout: layout.clone() },
+                                        ExprKind::MessageGet {
+                                            ctx: Box::new(recv),
+                                            type_name,
+                                            type_key,
+                                            layout: layout.clone(),
+                                        },
                                         Ty::Option(Box::new(ty)),
                                         c.span,
                                     );
                                 }
                                 _ => {
-                                    return self.poison(c.span, format!("unknown message context method `{mname}`"));
+                                    return self.poison(
+                                        c.span,
+                                        format!("unknown message context method `{mname}`"),
+                                    );
                                 }
                             }
                         }
@@ -2815,6 +2965,26 @@ fn message_type_info(inner: &Ty) -> (String, Option<Arc<StructLayout>>) {
     }
 }
 
+fn message_reader_priority(ty: &TSType<'_>) -> Option<Priority> {
+    let TSType::TSTypeReference(reference) = ty else {
+        return None;
+    };
+    let TSTypeName::IdentifierReference(name) = &reference.type_name else {
+        return None;
+    };
+    if name.name != "IMessageReader" {
+        return None;
+    }
+    let args = reference.type_arguments.as_ref()?;
+    let TSType::TSTypeReference(priority) = args.params.get(1)? else {
+        return None;
+    };
+    let TSTypeName::IdentifierReference(priority) = &priority.type_name else {
+        return None;
+    };
+    Priority::from_name(priority.name.as_str())
+}
+
 /// Build a QueryShape from a Query row type (tuple or single component).
 fn query_shape_from_row(row: &Ty, types: &TypeScope) -> QueryShape {
     let terms_ty: Vec<Ty> = match row {
@@ -3031,25 +3201,49 @@ fn ty_of_x(
                 }
                 "Commands" => Ok(Ty::Commands),
                 "World" => Ok(Ty::World),
-                "MessageReader" => {
+                "IMessageReader" | "MessageReader" => {
                     let args = r.type_arguments.as_ref().ok_or_else(|| {
-                        crate::diag::plain("MessageReader<T> requires <T>".to_string())
+                        crate::diag::plain(
+                            "IMessageReader<M, P> requires message type M".to_string(),
+                        )
                     })?;
-                    if args.params.len() != 1 {
-                        return Err(crate::diag::plain(
-                            "MessageReader<T> requires exactly one message type".to_string(),
-                        ));
+                    let legacy = id.name == "MessageReader";
+                    let max_params = if legacy { 1 } else { 2 };
+                    if args.params.is_empty() || args.params.len() > max_params {
+                        return Err(crate::diag::plain(if legacy {
+                            "MessageReader<T> requires exactly one message type".to_string()
+                        } else {
+                            "IMessageReader<M, P> accepts a message type and an optional priority"
+                                .to_string()
+                        }));
+                    }
+                    if args.params.len() == 2 {
+                        let priority_name = match &args.params[1] {
+                            TSType::TSTypeReference(reference) => match &reference.type_name {
+                                TSTypeName::IdentifierReference(priority) => {
+                                    Some(priority.name.as_str())
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if !priority_name.is_some_and(|name| Priority::from_name(name).is_some()) {
+                            return Err(crate::diag::plain(
+                                "IMessageReader priority must be First, Early, Normal, Late, Last, or Final"
+                                    .to_string(),
+                            ));
+                        }
                     }
                     let inner = ty_of_x(&args.params[0], host, env)?;
                     Ok(Ty::MessageReader(Box::new(inner)))
                 }
-                "MessageWriter" => {
+                "IMessageWriter" | "MessageWriter" => {
                     let args = r.type_arguments.as_ref().ok_or_else(|| {
-                        crate::diag::plain("MessageWriter<T> requires <T>".to_string())
+                        crate::diag::plain("IMessageWriter<M> requires <M>".to_string())
                     })?;
                     if args.params.len() != 1 {
                         return Err(crate::diag::plain(
-                            "MessageWriter<T> requires exactly one message type".to_string(),
+                            "IMessageWriter<M> requires exactly one message type".to_string(),
                         ));
                     }
                     let inner = ty_of_x(&args.params[0], host, env)?;

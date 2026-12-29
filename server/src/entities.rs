@@ -18,6 +18,7 @@ use bevy_log::{debug, warn};
 use bevy_time::Time;
 use glam::Vec3;
 
+use crate::message_intercept::{Final, IMessageAppExt, IMessageReader};
 use crate::net::{GameplaySet, OutgoingPacket};
 
 use exsolis_common::{
@@ -180,7 +181,7 @@ impl EntityRegistry {
 
 /// Request to bring an entity into existence. Emitted by joins, block
 /// placement and the mod API; drained by [`spawn_requested`].
-#[derive(Message, Debug, Clone)]
+#[derive(tesjit_schema::IMessage, Debug, Clone)]
 pub struct SpawnEntityRequest {
     pub kind: EntityKind,
     pub state: EntityState,
@@ -197,29 +198,47 @@ pub struct SpawnEntityRequest {
     pub player_token: Option<PlayerId>,
 }
 
-#[derive(Message, Debug, Clone, Copy)]
+#[derive(tesjit_schema::IMessage, Debug, Clone, Copy)]
 pub enum SpawnExtra {
     None,
     Player,
     BlockEntity(BlockId),
 }
 
-#[derive(Message, Debug, Clone, Copy)]
+#[derive(tesjit_schema::IMessage, Debug, Clone, Copy)]
 pub struct DespawnEntityRequest(pub EntityId);
 
 pub struct EntityPlugin;
 
 impl Plugin for EntityPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<EntityRegistry>()
-            .add_message::<SpawnEntityRequest>()
-            .add_message::<DespawnEntityRequest>()
-            .add_systems(
-                Update,
-                (spawn_requested, despawn_requested, sync_player_entities)
-                    .chain()
-                    .in_set(GameplaySet),
-            );
+        app.init_resource::<EntityRegistry>().add_systems(
+            Update,
+            sync_player_entities
+                .after(crate::message_intercept::IMessagePostScriptSet)
+                .in_set(GameplaySet),
+        );
+
+        app.add_imessage::<SpawnEntityRequest>()
+            .in_schedule(Update)
+            .post_script()
+            .after(crate::ts_backend::ts_drain_system)
+            .before(crate::net::flush_outgoing)
+            .in_set(GameplaySet)
+            .build()
+            .expect("SpawnEntityRequest dispatcher should install");
+        app.add_imessage::<DespawnEntityRequest>()
+            .in_schedule(Update)
+            .post_script()
+            .after(crate::ts_backend::ts_drain_system)
+            .before(crate::net::flush_outgoing)
+            .in_set(GameplaySet)
+            .build()
+            .expect("DespawnEntityRequest dispatcher should install");
+        app.add_imessage_system(spawn_requested)
+            .expect("SpawnEntityRequest handler should register");
+        app.add_imessage_system(despawn_requested)
+            .expect("DespawnEntityRequest handler should register");
     }
 }
 
@@ -236,14 +255,15 @@ fn validate_model(path: &Option<String>) -> Option<String> {
 }
 
 pub fn spawn_requested(
-    mut requests: MessageReader<SpawnEntityRequest>,
+    mut requests: IMessageReader<SpawnEntityRequest, Final>,
     mut registry: ResMut<EntityRegistry>,
     mut player_map: ResMut<crate::PlayerMap>,
     mut commands: Commands,
     mut outgoing: MessageWriter<OutgoingPacket>,
     blocks: Res<crate::blocks::ServerBlocks>,
 ) {
-    for req in requests.read() {
+    for request in &mut requests {
+        let req = request.payload();
         let Some(id) = registry.allocate() else {
             warn!("entity cap ({MAX_ENTITIES}) reached; dropping spawn");
             continue;
@@ -326,12 +346,13 @@ impl SpawnExtra {
 }
 
 pub fn despawn_requested(
-    mut requests: MessageReader<DespawnEntityRequest>,
+    mut requests: IMessageReader<DespawnEntityRequest, Final>,
     mut registry: ResMut<EntityRegistry>,
     mut commands: Commands,
     mut outgoing: MessageWriter<OutgoingPacket>,
 ) {
-    for DespawnEntityRequest(id) in requests.read() {
+    for request in &mut requests {
+        let id = request.payload().0;
         // `remove` returns None for an unknown or already-despawned id; the
         // client is told to despawn unconditionally anyway because a
         // duplicated request is harmless and a missed one is not.

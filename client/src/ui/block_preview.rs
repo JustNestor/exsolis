@@ -7,8 +7,8 @@
 //! nearest-neighbor texture sampling. Faces pointing away from the viewer
 //! are culled; quads whose texture file is missing are skipped.
 
-use std::cell::RefCell;
 use rustc_hash::FxHashMap as HashMap;
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 thread_local! {

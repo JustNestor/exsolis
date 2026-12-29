@@ -124,8 +124,7 @@ impl HostRegistry {
     }
 
     pub fn type_import(&self, module: &str, name: &str) -> Option<&Arc<StructLayout>> {
-        self.type_imports
-            .get(&(module.to_owned(), name.to_owned()))
+        self.type_imports.get(&(module.to_owned(), name.to_owned()))
     }
 
     pub fn get(&self, name: &str) -> Option<&HostFn> {
@@ -174,10 +173,7 @@ impl HostRegistry {
             )
         }));
         entries.extend(self.type_imports.iter().map(|((module, name), layout)| {
-            format!(
-                "type-import:{module}:{name}:{}",
-                layout.layout_hash()
-            )
+            format!("type-import:{module}:{name}:{}", layout.layout_hash())
         }));
         entries.sort();
         let mut h: u64 = 0xcbf29ce484222325;

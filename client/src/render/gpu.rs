@@ -1,18 +1,17 @@
 //! Vulkan resources, the task-graph draw, and buffer uploads.
 
 use std::{
-    
     mem::{align_of, size_of},
     num::NonZero,
     sync::{Arc, Mutex, RwLock},
 };
 
 use bevy_ecs::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
 use bevy_time::Time;
 use bevy_transform::prelude::Transform;
 use bevy_window::{PrimaryWindow, Window};
 use glam::{Mat4, Quat, Vec3};
+use rustc_hash::FxHashMap as HashMap;
 use vulkano::shader::ShaderStages;
 use vulkano::{
     DeviceSize, VulkanError,

@@ -3,8 +3,8 @@
 //! This module intentionally runs no client scripts. A package manifest maps
 //! network actions to validated, typed inputs for its declared GPU passes.
 
-use std::{collections::HashSet, path::Path};
 use rustc_hash::FxHashMap as HashMap;
+use std::{collections::HashSet, path::Path};
 
 use bevy_ecs::prelude::*;
 use bevy_log::warn;
@@ -448,11 +448,7 @@ fn validate_manifest(manifest: &EffectManifest) -> Result<(), String> {
     }
     // Dependencies describe execution order, so reject cycles while the
     // package is still being loaded rather than failing during graph build.
-    fn visit_pass(
-        id: &str,
-        passes: &[EffectPass],
-        marks: &mut HashMap<String, u8>,
-    ) -> bool {
+    fn visit_pass(id: &str, passes: &[EffectPass], marks: &mut HashMap<String, u8>) -> bool {
         match marks.get(id) {
             Some(1) => return false,
             Some(2) => return true,

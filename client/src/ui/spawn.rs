@@ -399,9 +399,8 @@ pub fn sync_virtual_list_windows(
                     }
                 }
             }
-            let missing_materialized = item_count != vchildren.defs.len()
-                || !top_spacer_seen
-                || !bottom_spacer_seen;
+            let missing_materialized =
+                item_count != vchildren.defs.len() || !top_spacer_seen || !bottom_spacer_seen;
             if !missing_materialized {
                 // Keep spacer heights accurate even when range unchanged.
                 if let Some(children) = children {
@@ -410,8 +409,7 @@ pub fn sync_virtual_list_windows(
                     for child in children.iter() {
                         if let Ok((spacer, _, _)) = child_meta.get(child) {
                             if let Some(spacer) = spacer {
-                                let h =
-                                    Val::Px(if spacer.top { top_h } else { bottom_h }.max(0.0));
+                                let h = Val::Px(if spacer.top { top_h } else { bottom_h }.max(0.0));
                                 if let Ok(mut node) = spacer_nodes.get_mut(child) {
                                     if node.height != h {
                                         node.height = h;
@@ -792,25 +790,23 @@ pub(crate) fn spawn_widget(
     // falls back to its `alt` text.
     let image_src: Option<&str> = if def.kind == WidgetKind::Image {
         match def.src.as_deref() {
-            Some(src) if super::parse::is_valid_img_src(src) => {
-                match img_assets::probe_size(src) {
-                    Some((w, h)) => {
-                        let (w, h) = (w as f32, h as f32);
-                        node.aspect_ratio = Some(w / h);
-                        if node.width == Val::Auto && node.height == Val::Auto {
-                            node.width = Val::Px(w);
-                            node.height = Val::Px(h);
-                        }
-                        Some(src)
+            Some(src) if super::parse::is_valid_img_src(src) => match img_assets::probe_size(src) {
+                Some((w, h)) => {
+                    let (w, h) = (w as f32, h as f32);
+                    node.aspect_ratio = Some(w / h);
+                    if node.width == Val::Auto && node.height == Val::Auto {
+                        node.width = Val::Px(w);
+                        node.height = Val::Px(h);
                     }
-                    None => {
-                        warnings.push(format!(
-                            "<img>: cannot load {src:?} from assets/ui; showing alt text"
-                        ));
-                        None
-                    }
+                    Some(src)
                 }
-            }
+                None => {
+                    warnings.push(format!(
+                        "<img>: cannot load {src:?} from assets/ui; showing alt text"
+                    ));
+                    None
+                }
+            },
             Some(src) => {
                 warnings.push(format!(
                     "<img>: invalid or unresolved `src` {src:?}; showing alt text"

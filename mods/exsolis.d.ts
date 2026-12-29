@@ -46,8 +46,8 @@ type Changed<T> = T;
 // a hard load error. Layouts are checked against the runtime registration at
 // compile time — a mismatch refuses to load rather than misreading memory.
 //
-// Engine message schemas are generated in `exsolis.generated.d.ts` and imported
-// from `"exsolis"` with the same type-only syntax.
+// The server appends engine message and component schemas to this file on
+// startup; import engine messages from `"exsolis"` with type-only syntax.
 
 /** Query archetype must contain the component. */
 type With<T> = T;
@@ -75,6 +75,46 @@ interface Query<T, F = never> extends Iterable<T> {}
 interface World {
   get<T>(entity: Entity): Option<T>;
 }
+
+// ───────────────────────── interceptable messages ─────────────────────────
+
+type MessageStatus = i32;
+declare const MessageStatus: {
+  readonly Pass: MessageStatus;
+  readonly Handled: MessageStatus;
+  readonly Canceled: MessageStatus;
+};
+
+type First = "First";
+type Early = "Early";
+type Normal = "Normal";
+type Late = "Late";
+type Last = "Last";
+type Final = "Final";
+type Priority = First | Early | Normal | Late | Last | Final;
+
+declare const Priority: {
+  readonly First: First;
+  readonly Early: Early;
+  readonly Normal: Normal;
+  readonly Late: Late;
+  readonly Last: Last;
+  readonly Final: Final;
+};
+
+interface IMessageContext<M> {
+  mutate(): M;
+  status(): MessageStatus;
+  set_status(status: MessageStatus): void;
+}
+
+interface IMessageReader<M, P = Normal> extends Iterable<IMessageContext<M>> {}
+interface IMessageWriter<M> {
+  write(payload: M): void;
+}
+
+type MessageReader<M> = IMessageReader<M>;
+type MessageWriter<M> = IMessageWriter<M>;
 
 // ───────────────────────── host functions ─────────────────────────
 
@@ -230,3 +270,48 @@ declare function world_token(): i64;
 
 /** Registered component kind (numeric bevy id). */
 declare function component_access_id(name: string): i64;
+
+
+// Generated engine and component schemas; do not edit below.
+interface PlayerLook {
+  yaw: f32;
+  pitch: f32;
+}
+
+interface PlayerPosition {
+  position: Vec3;
+}
+
+interface Vec3 {
+  x: f32;
+  y: f32;
+  z: f32;
+}
+
+declare module "exsolis" {
+  export interface BreakBlockRequested {
+    player_id: i64;
+    x: i32;
+    y: i32;
+    z: i32;
+    _pad: i32;
+  }
+  export interface PlaceBlockRequested {
+    player_id: i64;
+    x: i32;
+    y: i32;
+    z: i32;
+    face: i32;
+    kind_id: i32;
+    _pad: i32;
+  }
+  export interface UseBlockRequested {
+    player_id: i64;
+    x: i32;
+    y: i32;
+    z: i32;
+    _pad: i32;
+    action: string;
+  }
+}
+

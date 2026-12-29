@@ -9,14 +9,15 @@
 //! presentation (HUD/inventory screens) belongs to mods/scripts.
 
 use bevy_app::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::prelude::*;
 use bevy_log::debug;
 use exsolis_common::{PlayerId, ServerMessage};
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::Inventory;
 use crate::PlayerMap;
 use crate::blocks::ServerBlocks;
+use crate::message_intercept::{IMessageAppExt, IMessageWriter};
 use crate::net::{self, OutgoingPacket};
 
 /// Last hotbar snapshot each player was last sent (full on join, then the
@@ -50,7 +51,7 @@ impl HotbarSyncLog {
 
 /// Emitted when a player's inventory state was observed/changed by engine
 /// sync paths. Mods use this to refresh game UI (e.g. HUD/inventory screens).
-#[derive(Message, Debug, Clone, Copy)]
+#[derive(tesjit_schema::IMessage, Debug, Clone, Copy)]
 pub struct InventoryChanged {
     pub player_id: PlayerId,
 }
@@ -59,8 +60,13 @@ pub struct InventorySyncPlugin;
 
 impl Plugin for InventorySyncPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HotbarSyncLog>()
-            .add_message::<InventoryChanged>();
+        app.init_resource::<HotbarSyncLog>();
+        app.add_imessage::<InventoryChanged>()
+            .in_schedule(Update)
+            .post_final()
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("InventoryChanged dispatcher should install");
         app.add_systems(
             Update,
             sync_new_inventories
@@ -80,7 +86,7 @@ pub(crate) fn send_inventory_sync(
     blocks: &ServerBlocks,
     outgoing: &mut MessageWriter<OutgoingPacket>,
     hotbar_log: &mut HotbarSyncLog,
-    changed: &mut MessageWriter<InventoryChanged>,
+    changed: &mut IMessageWriter<InventoryChanged>,
 ) {
     let slots = inventory
         .hotbar()
@@ -148,7 +154,7 @@ fn sync_new_inventories(
     blocks: Res<ServerBlocks>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
-    mut changed: MessageWriter<InventoryChanged>,
+    mut changed: IMessageWriter<InventoryChanged>,
 ) {
     for (entity, inventory) in query.iter() {
         let Some(&player_id) = player_map.entity_to_playerid.get(&entity) else {

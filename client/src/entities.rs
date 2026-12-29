@@ -7,7 +7,6 @@
 //! are on the server.
 
 use bevy_app::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
 use bevy_ecs::message::MessageReader;
 use bevy_ecs::prelude::*;
 use bevy_log::{debug, warn};
@@ -17,6 +16,7 @@ use exsolis_common::{
     BlockAnimMask, BlockAnimState, EntityId, EntityKind, EntityState, PlayerId, ServerMessage,
 };
 use glam::{EulerRot, Quat, Vec3};
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::anim::{Animator, Easing, Mask, Transition};
 use crate::blocks::ClientAnimCatalog;

@@ -1,9 +1,8 @@
 //! Server-authoritative block placement/breaking + hotbar selection.
 //!
-//! `PlaceBlock`/`BreakBlock`/`SelectHotbar` arrive on the client->server
-//! ReliableOrdered channel (same as `Move`), get bridged out of
-//! `events.rs::dispatch_incoming` as `Message`s (same pattern `chunks.rs`
-//! uses for `RenderDistanceRequested`), and are handled here so this file
+//! `PlaceBlock`/`BreakBlock`/`UseBlock` arrive on the client->server
+//! ReliableOrdered channel (same as `Move`), become interceptable messages
+//! in `events.rs::dispatch_incoming`, and are handled here so this file
 //! doesn't need to know about packet framing. Outbound traffic goes
 //! through `net::OutgoingPacket`, flushed centrally by `net.rs` — nothing
 //! here touches `RenetServer` directly.
@@ -16,11 +15,10 @@
 //!   AND the player's selected hotbar slot to actually hold that item.
 
 use bevy_app::prelude::*;
-use bevy_ecs::message::Message;
 use bevy_ecs::prelude::*;
 use bevy_log::{debug, warn};
 
-use crate::message_intercept::{self, InterceptInbox};
+use crate::message_intercept::{Final, IMessageAppExt, IMessageReader, IMessageWriter};
 use exsolis_common::BLOCK_ACTION_MAX_LEN;
 use exsolis_common::{
     AIR_ID, BlockAnimState, BlockId, BlockPos, ChunkCoord, PlayerId, ServerMessage,
@@ -45,40 +43,52 @@ pub struct InteractionPlugin;
 
 impl Plugin for InteractionPlugin {
     fn build(&self, app: &mut App) {
-        message_intercept::init_intercept::<PlaceBlockRequested>(app);
-        message_intercept::init_intercept::<BreakBlockRequested>(app);
-        message_intercept::init_intercept::<UseBlockRequested>(app);
-        app.add_message::<PlaceBlockRequested>()
-            .add_message::<BreakBlockRequested>()
-            .add_message::<BreakBlockApplied>()
-            .add_message::<SelectHotbarRequested>()
-            .add_message::<UseBlockRequested>()
-            .add_systems(
-                Update,
-                (
-                    handle_select_hotbar,
-                    (
-                        message_intercept::intercept_phase_clone::<PlaceBlockRequested>,
-                        message_intercept::intercept_phase_clone::<BreakBlockRequested>,
-                        handle_place_block,
-                        handle_break_block,
-                    )
-                        .chain(),
-                    (
-                        message_intercept::intercept_phase_clone::<UseBlockRequested>,
-                        handle_use_block,
-                    )
-                        .chain(),
-                )
-                    .after(crate::events::dispatch_incoming)
-                    .in_set(net::GameplaySet),
-            );
+        app.add_imessage::<BreakBlockApplied>()
+            .in_schedule(Update)
+            .post_final()
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("BreakBlockApplied dispatcher should install");
+        app.add_imessage::<SelectHotbarRequested>()
+            .in_schedule(Update)
+            .after(crate::events::dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("SelectHotbarRequested dispatcher should install");
+        app.add_imessage_system(handle_select_hotbar)
+            .expect("SelectHotbarRequested handler should register");
+
+        app.add_imessage::<PlaceBlockRequested>()
+            .in_schedule(Update)
+            .after(crate::events::dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("PlaceBlockRequested dispatcher should install");
+        app.add_imessage::<BreakBlockRequested>()
+            .in_schedule(Update)
+            .after(crate::events::dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("BreakBlockRequested dispatcher should install");
+        app.add_imessage::<UseBlockRequested>()
+            .in_schedule(Update)
+            .after(crate::events::dispatch_incoming)
+            .in_set(net::GameplaySet)
+            .build()
+            .expect("UseBlockRequested dispatcher should install");
+
+        app.add_imessage_system(handle_place_block)
+            .expect("PlaceBlockRequested handler should register");
+        app.add_imessage_system(handle_break_block)
+            .expect("BreakBlockRequested handler should register");
+        app.add_imessage_system(handle_use_block)
+            .expect("UseBlockRequested handler should register");
+
+        crate::ts_backend::register_engine_intercept_bridges(app.world_mut());
     }
 }
 
-/// Bridged from `events.rs::dispatch_incoming`, same shape as
-/// `chunks::RenderDistanceRequested`.
-#[derive(Message, Clone, Debug)]
+#[derive(tesjit_schema::IMessage, Clone, Debug)]
 pub struct PlaceBlockRequested {
     pub player_id: PlayerId,
     pub pos: BlockPos,
@@ -86,26 +96,23 @@ pub struct PlaceBlockRequested {
     pub face: exsolis_common::Face,
 }
 
-#[derive(Message, Clone, Debug)]
+#[derive(tesjit_schema::IMessage, Clone, Debug)]
 pub struct BreakBlockRequested {
     pub player_id: PlayerId,
     pub pos: BlockPos,
 }
 
-/// Bridged from `events.rs::dispatch_incoming` (client `ClientMessage::UseBlock`):
-/// the client wants to use a block entity (open a door, sit in a bed, ...).
+/// The client wants to use a block entity (open a door, sit in a bed, ...).
 /// The server resolves the animation state; see [`handle_use_block`].
-#[derive(Message, Clone, Debug)]
+#[derive(tesjit_schema::IMessage, Clone, Debug)]
 pub struct UseBlockRequested {
     pub player_id: PlayerId,
     pub pos: BlockPos,
     pub action: String,
 }
 
-/// Fired when a break succeeds, carrying what was broken. Scripting
-/// forwards it to Lua (`break_block` with name + numeric id) so the Lua
-/// display inventory can mirror the Rust authority.
-#[derive(Message)]
+/// Fired when a break succeeds, carrying what was broken.
+#[derive(tesjit_schema::IMessage)]
 #[allow(dead_code)]
 pub struct BreakBlockApplied {
     pub player_id: PlayerId,
@@ -113,22 +120,23 @@ pub struct BreakBlockApplied {
     pub block: BlockId,
 }
 
-#[derive(Message)]
+#[derive(tesjit_schema::IMessage)]
 pub struct SelectHotbarRequested {
     pub player_id: PlayerId,
     pub index: u8,
 }
 
 fn handle_select_hotbar(
-    mut events: MessageReader<SelectHotbarRequested>,
+    mut events: IMessageReader<SelectHotbarRequested, Final>,
     player_map: Res<PlayerMap>,
     mut inventories: Query<&mut Inventory>,
     blocks: Res<ServerBlocks>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
-    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
+    mut inv_changed: IMessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
-    for ev in events.read() {
+    for event in &mut events {
+        let ev = event.payload();
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
             warn!(
                 "[SelectHotbar] Player ID {:?} not in PlayerMap",
@@ -185,7 +193,7 @@ fn within_reach(player_pos: Vec3, target: BlockPos) -> (bool, f32) {
 /// resolve the used block's animation state and broadcast it. The server owns
 /// the state; the client only ever asked.
 pub(crate) fn handle_use_block(
-    inbox: Res<crate::message_intercept::InterceptInbox<UseBlockRequested>>,
+    mut inbox: IMessageReader<UseBlockRequested, Final>,
     player_map: Res<PlayerMap>,
     positions: Query<&PlayerPosition>,
     world: ResMut<ChunkWorld>,
@@ -194,14 +202,7 @@ pub(crate) fn handle_use_block(
     mut registry: ResMut<crate::entities::EntityRegistry>,
     mut outgoing: MessageWriter<OutgoingPacket>,
 ) {
-    for rec in inbox.records.iter() {
-        if !rec.status().is_pass() {
-            debug!(
-                "[UseBlock] Skipping {:?} for PlayerId {:?} at {:?} (status={:?})",
-                rec.payload(), rec.payload().player_id, rec.payload().pos, rec.status()
-            );
-            continue;
-        }
+    for rec in &mut inbox {
         let ev = rec.payload();
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
             warn!("[UseBlock] Player ID {:?} not in PlayerMap", ev.player_id);
@@ -352,29 +353,20 @@ fn apply_and_broadcast(
 }
 
 pub(crate) fn handle_place_block(
-    inbox: Res<InterceptInbox<PlaceBlockRequested>>,
+    mut inbox: IMessageReader<PlaceBlockRequested, Final>,
     player_map: Res<PlayerMap>,
     positions: Query<&PlayerPosition>,
     looks: Query<&crate::movement::PlayerLook>,
     mut inventories: Query<&mut Inventory>,
     mut world: ResMut<ChunkWorld>,
     mut outgoing: MessageWriter<OutgoingPacket>,
-    mut spawns: MessageWriter<crate::entities::SpawnEntityRequest>,
+    mut spawns: IMessageWriter<crate::entities::SpawnEntityRequest>,
     loaded_by: Query<(&crate::Player, &ChunkRenderState)>,
     blocks: Res<ServerBlocks>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
-    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
+    mut inv_changed: IMessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
-    for record in inbox.iter() {
-        if !record.status().is_pass() {
-            debug!(
-                "[PlaceBlock] Skipping {:?} for PlayerId {:?}: status {:?}",
-                record.payload().pos,
-                record.payload().player_id,
-                record.status()
-            );
-            continue;
-        }
+    for record in &mut inbox {
         let ev = record.payload();
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
             warn!("[PlaceBlock] Player ID {:?} not in PlayerMap", ev.player_id);
@@ -720,29 +712,22 @@ fn block_entity_state(pos: exsolis_common::BlockPos) -> EntityState {
 }
 
 pub(crate) fn handle_break_block(
-    inbox: Res<crate::message_intercept::InterceptInbox<BreakBlockRequested>>,
+    mut inbox: IMessageReader<BreakBlockRequested, Final>,
     player_map: Res<PlayerMap>,
     positions: Query<&PlayerPosition>,
     mut inventories: Query<&mut Inventory>,
     mut containers: Query<&mut crate::Container>,
     registry: Res<crate::entities::EntityRegistry>,
-    mut despawns: MessageWriter<crate::entities::DespawnEntityRequest>,
+    mut despawns: IMessageWriter<crate::entities::DespawnEntityRequest>,
     mut world: ResMut<ChunkWorld>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     loaded_by: Query<(&crate::Player, &ChunkRenderState)>,
     blocks: Res<ServerBlocks>,
-    mut applied: MessageWriter<BreakBlockApplied>,
+    mut applied: IMessageWriter<BreakBlockApplied>,
     mut hotbar_log: ResMut<HotbarSyncLog>,
-    mut inv_changed: MessageWriter<crate::inventory_sync::InventoryChanged>,
+    mut inv_changed: IMessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
-    for rec in inbox.records.iter() {
-        if !rec.status().is_pass() {
-            debug!(
-                "[BreakBlock] Skipping {:?} for PlayerId {:?} at {:?} (status={:?})",
-                rec.payload(), rec.payload().player_id, rec.payload().pos, rec.status()
-            );
-            continue;
-        }
+    for rec in &mut inbox {
         let ev = rec.payload();
         let Some(&entity) = player_map.playerid_to_entity.get(&ev.player_id) else {
             warn!("[BreakBlock] Player ID {:?} not in PlayerMap", ev.player_id);
@@ -856,78 +841,5 @@ pub(crate) fn handle_break_block(
                 blocks.name(drop_id)
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::message_intercept::{InterceptInbox, MessageStatus, Priority};
-    use bevy_app::prelude::*;
-    use bevy_ecs::message::Messages;
-    use bevy_internal::MinimalPlugins;
-    use exsolis_common::{BlockPos, Face, PlayerId};
-
-    fn place_req() -> PlaceBlockRequested {
-        PlaceBlockRequested {
-            player_id: 1 as PlayerId,
-            pos: BlockPos::new(0, 0, 0),
-            kind: "exsolis:stone".to_string(),
-            face: Face::Top,
-        }
-    }
-
-    #[test]
-    fn place_block_interceptor_can_cancel_and_message_stays_visible() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        message_intercept::init_intercept::<PlaceBlockRequested>(&mut app);
-        app.add_message::<PlaceBlockRequested>();
-        app.add_systems(Update, message_intercept::intercept_phase_clone::<PlaceBlockRequested>);
-
-        app.world_mut()
-            .resource_mut::<message_intercept::InterceptHandlers<PlaceBlockRequested>>()
-            .register("deny", Priority::Early, |ctx| {
-                ctx.set_status(MessageStatus::Canceled, "deny", Priority::Early);
-            });
-
-        app.world_mut()
-            .resource_mut::<Messages<PlaceBlockRequested>>()
-            .write(place_req());
-        app.update();
-
-        let inbox = app.world().resource::<InterceptInbox<PlaceBlockRequested>>();
-        assert_eq!(inbox.records.len(), 1);
-        assert_eq!(inbox.records[0].status(), MessageStatus::Canceled);
-        assert_eq!(inbox.records[0].payload().kind, "exsolis:stone");
-        // default phase would skip this because status != Pass
-        assert!(!inbox.records[0].status().is_pass());
-    }
-
-    #[test]
-    fn place_block_interceptor_can_mutate_payload_and_audit() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins);
-        message_intercept::init_intercept::<PlaceBlockRequested>(&mut app);
-        app.add_message::<PlaceBlockRequested>();
-        app.add_systems(Update, message_intercept::intercept_phase_clone::<PlaceBlockRequested>);
-
-        app.world_mut()
-            .resource_mut::<message_intercept::InterceptHandlers<PlaceBlockRequested>>()
-            .register("mutate_kind", Priority::Normal, |ctx| {
-                let p = ctx.mutate("mutate_kind", Priority::Normal);
-                p.kind = "exsolis:dirt".to_string();
-            });
-
-        app.world_mut()
-            .resource_mut::<Messages<PlaceBlockRequested>>()
-            .write(place_req());
-        app.update();
-
-        let inbox = app.world().resource::<InterceptInbox<PlaceBlockRequested>>();
-        assert_eq!(inbox.records.len(), 1);
-        assert_eq!(inbox.records[0].status(), MessageStatus::Pass);
-        assert_eq!(inbox.records[0].payload().kind, "exsolis:dirt");
-        assert!(inbox.records[0].audit().iter().any(|a| a.action == "mutate" && a.handler == "mutate_kind"));
     }
 }

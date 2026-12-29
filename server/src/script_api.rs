@@ -11,6 +11,7 @@ use exsolis_common::{AIR_ID, BlockId, BlockPos, PlayerId, ServerMessage};
 
 use crate::Player;
 use crate::chunks::ChunkWorld;
+use crate::message_intercept::IMessageWriter;
 use crate::net::OutgoingPacket;
 
 #[allow(dead_code)]
@@ -288,8 +289,8 @@ pub(crate) fn apply_script_requests(
     mut commands: Commands,
     mut world: ResMut<ChunkWorld>,
     registry: Res<crate::entities::EntityRegistry>,
-    mut spawns: MessageWriter<crate::entities::SpawnEntityRequest>,
-    mut despawns: MessageWriter<crate::entities::DespawnEntityRequest>,
+    mut spawns: IMessageWriter<crate::entities::SpawnEntityRequest>,
+    mut despawns: IMessageWriter<crate::entities::DespawnEntityRequest>,
     mut outgoing: MessageWriter<OutgoingPacket>,
     loaded_by: Query<(&Player, &crate::chunks::ChunkRenderState)>,
     blocks: &crate::blocks::ServerBlocks,
@@ -297,7 +298,7 @@ pub(crate) fn apply_script_requests(
     inventories: &mut Query<&mut crate::Inventory>,
     hotbar_log: &mut crate::inventory_sync::HotbarSyncLog,
     ui_state: &mut crate::ui_state::UiStateStore,
-    inv_changed: &mut MessageWriter<crate::inventory_sync::InventoryChanged>,
+    inv_changed: &mut IMessageWriter<crate::inventory_sync::InventoryChanged>,
 ) {
     for req in requests {
         match req {
@@ -939,8 +940,6 @@ fn block_at(world: &ChunkWorld, pos: BlockPos) -> BlockId {
         .map(|blocks| blocks[idx])
         .unwrap_or(AIR_ID)
 }
-
-
 
 /// The fixed set of `ServerMessage` kinds a mod is allowed to construct.
 /// Deliberately a small allow-list, not a generic "serialize whatever

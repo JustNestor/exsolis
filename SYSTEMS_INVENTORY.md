@@ -635,7 +635,7 @@
 | `mods/entities.lua` 🎛️ | приклад entity API (качка-проп, сундук) |
 | `mods/fly/` 🎛️ | GPU-ефект «fly burst» + аура (`server.lua`, `.fxm`, WGSL) |
 | `mods/ts/*.ts` | приклади TS-ему (див. §16); `showcase_orbit.ts.off` вимкнено |
-| `mods/exsolis.d.ts`, `exsolis.generated.d.ts` | ambient-типи хост-API для IDE |
+| `mods/exsolis.d.ts` | ambient-типи хост-API та згенеровані типи компонентів для IDE |
 | `examples/mod-effects/fly/` | мінімальна копія fly-ефекту як пакет-приклад |
 
 ## 22. Тести

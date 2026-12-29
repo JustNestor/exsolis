@@ -3,8 +3,8 @@
 //! Loads GLTF/GLB files and converts them to engine-compatible mesh data.
 //! Supports meshes, materials, and textures referenced in the GLTF.
 
-use std::sync::Arc;
 use rustc_hash::FxHashMap as HashMap;
+use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use bevy_log::{debug, info, warn};

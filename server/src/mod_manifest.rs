@@ -5,8 +5,8 @@
 //! (component ownership, type layout, version) belongs to the hand-written
 //! `mods/types/<id>.d.ts` and the runtime registration, not to this file.
 
-use std::path::{Path, PathBuf};
 use rustc_hash::FxHashMap as HashMap;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -73,9 +73,7 @@ pub(crate) fn load_all(root: &Path) -> HashMap<String, ModManifest> {
 
 /// Check that every dependency names a mod that is actually present. Returns
 /// a list of readable error strings (empty when all dependencies resolve).
-pub(crate) fn check_dependencies(
-    manifests: &HashMap<String, ModManifest>,
-) -> Vec<String> {
+pub(crate) fn check_dependencies(manifests: &HashMap<String, ModManifest>) -> Vec<String> {
     let mut errors = Vec::new();
     for (id, manifest) in manifests {
         for dep in &manifest.dependencies {
