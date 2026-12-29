@@ -647,6 +647,41 @@ impl TesjitRuntime {
         ptr as i64
     }
 
+    /// Read a string pointer produced by this runtime.
+    ///
+    /// The pointer and length are checked against the live arena before
+    /// reading, so callers can safely decode guest-written string fields.
+    pub fn read_string(&self, value: i64) -> Result<String, String> {
+        if value == 0 {
+            return Ok(String::new());
+        }
+        let arena = self.arena.borrow();
+        let start = arena.ptr as usize;
+        let end = start
+            .checked_add(arena.used)
+            .ok_or_else(|| "TESJIT string arena bounds overflow".to_owned())?;
+        let ptr = usize::try_from(value)
+            .map_err(|_| "TESJIT string pointer is negative".to_owned())?;
+        let header_end = ptr
+            .checked_add(8)
+            .ok_or_else(|| "TESJIT string header bounds overflow".to_owned())?;
+        if ptr < start || header_end > end {
+            return Err("TESJIT string pointer is outside the live arena".to_owned());
+        }
+        let len = unsafe { (ptr as *const i64).read_unaligned() };
+        let len = usize::try_from(len)
+            .map_err(|_| "TESJIT string length is negative".to_owned())?;
+        let data_end = header_end
+            .checked_add(len)
+            .ok_or_else(|| "TESJIT string data bounds overflow".to_owned())?;
+        if data_end > end {
+            return Err("TESJIT string data is outside the live arena".to_owned());
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(header_end as *const u8, len) };
+        String::from_utf8(bytes.to_vec())
+            .map_err(|error| format!("TESJIT string contains invalid UTF-8: {error}"))
+    }
+
     /// Bytes handed out so far (diagnostics/benchmarks).
     pub fn used(&self) -> usize {
         self.arena.borrow().used

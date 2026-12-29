@@ -240,6 +240,19 @@ impl JitBuilder {
         Ok(self)
     }
 
+    /// Register a type exported by a host module for compile-time-only imports.
+    pub fn import_type(
+        mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+        layout: Arc<StructLayout>,
+    ) -> Result<Self, CompileError> {
+        self.host
+            .insert_type_import(module, name, layout)
+            .map_err(crate::diag::plain)?;
+        Ok(self)
+    }
+
     pub fn build(self) -> Result<Jit, CompileError> {
         Jit::new(self.src_name, self.src, self.host)
     }

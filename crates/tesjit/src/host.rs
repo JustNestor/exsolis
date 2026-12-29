@@ -61,6 +61,8 @@ pub struct HostRegistry {
     /// or discovered from the mod. Keyed by type name.
     components: HashMap<String, Arc<StructLayout>>,
     engine_components: HashSet<String>,
+    /// Named types exported by host modules for compile-time-only imports.
+    type_imports: HashMap<(String, String), Arc<StructLayout>>,
 }
 
 impl HostRegistry {
@@ -101,6 +103,29 @@ impl HostRegistry {
 
     pub fn is_engine_component(&self, name: &str) -> bool {
         self.engine_components.contains(name)
+    }
+
+    /// Register a type exported by a host module for `import type`.
+    pub fn insert_type_import(
+        &mut self,
+        module: impl Into<String>,
+        name: impl Into<String>,
+        layout: Arc<StructLayout>,
+    ) -> Result<(), String> {
+        let key = (module.into(), name.into());
+        if self.type_imports.contains_key(&key) {
+            return Err(format!(
+                "type `{}` is already registered for module `{}`",
+                key.1, key.0
+            ));
+        }
+        self.type_imports.insert(key, layout);
+        Ok(())
+    }
+
+    pub fn type_import(&self, module: &str, name: &str) -> Option<&Arc<StructLayout>> {
+        self.type_imports
+            .get(&(module.to_owned(), name.to_owned()))
     }
 
     pub fn get(&self, name: &str) -> Option<&HostFn> {
@@ -146,6 +171,12 @@ impl HostRegistry {
             format!(
                 "component:{name}:{}:{}:{}",
                 layout.size, layout.align, fields
+            )
+        }));
+        entries.extend(self.type_imports.iter().map(|((module, name), layout)| {
+            format!(
+                "type-import:{module}:{name}:{}",
+                layout.layout_hash()
             )
         }));
         entries.sort();

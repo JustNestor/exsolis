@@ -486,13 +486,13 @@ impl Ty {
         }
     }
 
-    /// Byte size and alignment for a scalar or host component value.
+    /// Byte size and alignment for a scalar, string pointer, or struct value.
     pub fn value_layout(&self) -> Option<(u64, u64)> {
         match self {
             Ty::I8 | Ty::U8 | Ty::Bool => Some((1, 1)),
             Ty::I16 | Ty::U16 => Some((2, 2)),
             Ty::I32 | Ty::U32 | Ty::F32 => Some((4, 4)),
-            Ty::I64 | Ty::U64 | Ty::F64 | Ty::Entity => Some((8, 8)),
+            Ty::I64 | Ty::U64 | Ty::F64 | Ty::Entity | Ty::Str => Some((8, 8)),
             Ty::Struct(layout) | Ty::OwnedStruct(layout) => Some((layout.size, layout.align)),
             _ => None,
         }

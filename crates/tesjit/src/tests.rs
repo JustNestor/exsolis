@@ -185,6 +185,56 @@ fn import_type_unknown_component_is_an_error() {
 }
 
 #[test]
+fn import_type_binds_a_registered_engine_module_schema() {
+    let place = std::sync::Arc::new(
+        StructLayout::repr_c(
+            "PlaceBlockRequested",
+            vec![
+                ("player_id".into(), Ty::I64),
+                ("x".into(), Ty::I32),
+                ("y".into(), Ty::I32),
+                ("z".into(), Ty::I32),
+            ],
+        )
+        .unwrap(),
+    );
+    let src = r#"
+        import type { PlaceBlockRequested as Place } from "exsolis";
+        export function intercept(r: MessageReader<Place>): void {}
+    "#;
+    let mut jit = JitBuilder::new("<engine-import>", std::sync::Arc::from(src))
+        .import_type("exsolis", "PlaceBlockRequested", place)
+        .unwrap()
+        .build()
+        .unwrap();
+    jit.compile(src).unwrap();
+    let compiled = jit.finish().unwrap();
+    let entry = compiled.entry("intercept").unwrap();
+    let Ty::MessageReader(view) = &entry.params[0] else {
+        panic!("expected a MessageReader parameter");
+    };
+    assert!(matches!(view.as_ref(), Ty::Struct(layout) if layout.name == "PlaceBlockRequested"));
+}
+
+#[test]
+fn import_type_rejects_missing_engine_module_schema() {
+    let src = r#"
+        import type { Ghost } from "exsolis";
+        export function intercept(r: MessageReader<Ghost>): void {}
+    "#;
+    let mut jit = JitBuilder::new("<missing-engine-import>", std::sync::Arc::from(src))
+        .build()
+        .unwrap();
+    let errors = jit.compile(src).unwrap_err();
+    assert!(
+        errors
+            .0
+            .iter()
+            .any(|error| error.to_string().contains("not registered by module `exsolis`"))
+    );
+}
+
+#[test]
 fn component_literals_stage_typed_spawn_values() {
     let mut position = StructLayout::from_parts(
         "Position",
@@ -718,6 +768,20 @@ fn str_of(src: &str) -> String {
     }
     drop(guard);
     String::from_utf8(LAST_STR.lock().unwrap().take().unwrap()).unwrap()
+}
+
+#[test]
+fn runtime_string_reads_are_bounded_by_the_live_arena() {
+    let compiled = build_str(r#"export function go(): void {}"#);
+    let runtime = compiled.runtime();
+    let guard = compiled.enter();
+    let ptr = runtime.make_string("UseBlock");
+    assert_eq!(runtime.read_string(ptr).unwrap(), "UseBlock");
+    drop(guard);
+
+    runtime.reset_arena();
+    assert!(runtime.read_string(ptr).is_err());
+    assert!(runtime.read_string(i64::MAX).is_err());
 }
 
 #[test]

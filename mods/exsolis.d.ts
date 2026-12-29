@@ -45,6 +45,9 @@ type Changed<T> = T;
 // with only a `dependencies = ["other-mod"]` array. Missing dependencies are
 // a hard load error. Layouts are checked against the runtime registration at
 // compile time — a mismatch refuses to load rather than misreading memory.
+//
+// Engine message schemas are generated in `exsolis.generated.d.ts` and imported
+// from `"exsolis"` with the same type-only syntax.
 
 /** Query archetype must contain the component. */
 type With<T> = T;

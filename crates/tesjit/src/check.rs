@@ -430,7 +430,7 @@ impl<'a> Lowerer<'a> {
             return;
         }
         let source = import.source.value.as_str();
-        let host_name = if let Some(rest) = source.strip_prefix('@') {
+        let component_name = if let Some(rest) = source.strip_prefix('@') {
             // "@ns/name" -> "ns:Name"
             match rest.split_once('/') {
                 Some((ns, name)) => {
@@ -457,7 +457,7 @@ impl<'a> Lowerer<'a> {
         let Some(specifiers) = &import.specifiers else {
             self.at(
                 import.span,
-                "`import type` must name at least one component",
+                "`import type` must name at least one type",
             );
             return;
         };
@@ -472,31 +472,54 @@ impl<'a> Lowerer<'a> {
             let imported = match &s.imported {
                 ModuleExportName::IdentifierName(id) => id.name.as_str(),
                 _ => {
-                    self.at(s.span, "imported component names must be plain identifiers");
+                    self.at(s.span, "imported type names must be plain identifiers");
                     continue;
                 }
             };
-            let host_key = if host_name.contains(':') {
-                host_name.clone()
-            } else {
-                host_name.clone()
-            };
-            let Some(layout) = self.host.component(&host_key).cloned() else {
-                self.at(
-                    s.span,
-                    format!("imported component `{imported}` (host `{host_key}`) is not registered by any loaded mod"),
-                );
+            let layout = self
+                .host
+                .type_import(source, imported)
+                .or_else(|| {
+                    if source.starts_with('@') || source.contains(':') {
+                        self.host.component(&component_name)
+                    } else {
+                        None
+                    }
+                })
+                .cloned();
+            let Some(layout) = layout else {
+                let diagnostic = if source == "exsolis" {
+                    format!("imported type `{imported}` is not registered by module `{source}`")
+                } else {
+                    format!(
+                        "imported component `{imported}` (host `{component_name}`) is not registered by any loaded mod"
+                    )
+                };
+                self.at(s.span, diagnostic);
                 continue;
             };
-            let _ = imported; // local name is what matters for the alias
-            self.types
-                .insert(s.local.name.to_string(), Ty::Struct(layout));
+            let local_name = s.local.name.to_string();
+            if self.types.get(&local_name).is_some() {
+                self.at(
+                    s.span,
+                    format!("imported type `{local_name}` conflicts with another declared type"),
+                );
+                continue;
+            }
+            self.types.insert(local_name, Ty::Struct(layout));
         }
     }
 
     /// Process an `interface Pos { x: f32; ... }` at the module level (Pass 0).
     fn lower_interface(&mut self, iface: &oxc_ast::ast::TSInterfaceDeclaration<'_>) {
         let name = iface.id.name.to_string();
+        if self.types.get(&name).is_some() {
+            self.at(
+                iface.span,
+                format!("type `{name}` conflicts with another declared type"),
+            );
+            return;
+        }
         let mut fields = Vec::new();
         for m in &iface.body.body {
             match m {

@@ -1,19 +1,4 @@
-interface PlaceBlockRequested {
-  player_id: i64;
-  x: i32;
-  y: i32;
-  z: i32;
-  face: i32;
-  kind_id: i32;
-  _pad: i32;
-}
-
-interface BreakBlockRequested {
-  player_id: i64;
-  x: i32;
-  y: i32;
-  z: i32;
-}
+import type { PlaceBlockRequested, BreakBlockRequested } from "exsolis";
 
 function in_spawn_chunk(x: i32, z: i32): boolean {
   // Protect spawn chunk (chunk 0,0): blocks with x/z in [0, 16).
